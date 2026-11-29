@@ -67,6 +67,8 @@ export function App() {
     physicsRef.current?.toggleWings();
   }, []);
 
+  const WORLD_BUILD_REV = 'manhattan-signals-v8';
+
   const handleResetVehicle = useCallback(() => {
     physicsRef.current?.resetToSpawn();
   }, []);
@@ -345,7 +347,7 @@ export function App() {
       disposed = true;
       cleanup?.();
     };
-  }, []);
+  }, [WORLD_BUILD_REV]);
 
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-black select-none">
