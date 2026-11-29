@@ -63,7 +63,7 @@ export class World {
     const asphalt = makeAsphaltMaterial(); asphalt.side = THREE.DoubleSide;
     const pier = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, side: THREE.DoubleSide });
     this.mats = { bld: bm, asphalt, mark: makeMarkingMaterial(), curb, struct, water: makeWaterMaterial(), pier };
-    this.water = new THREE.Mesh(new THREE.PlaneGeometry(80000, 80000, 1, 1).rotateX(-Math.PI / 2), this.mats.water);
+    this.water = new THREE.Mesh(new THREE.PlaneGeometry(40000, 40000, 320, 320).rotateX(-Math.PI / 2), makeWaterMaterial({ ocean: true }));
     this.water.position.y = -0.05; this.water.frustumCulled = false; this.water.renderOrder = -1;
     scene.add(this.water);
   }
@@ -142,6 +142,8 @@ export class World {
   }
 
   update(focus: THREE.Vector3, budgetMs: number) {
+    this.water.position.x = focus.x;
+    this.water.position.z = focus.z;
     let near = 0, far = 0;
     this.chunks.forEach((c) => {
       const dx = Math.max(WX0 + c.cx * CHUNK - focus.x, 0, focus.x - (WX0 + (c.cx + 1) * CHUNK));

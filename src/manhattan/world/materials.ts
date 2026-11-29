@@ -269,8 +269,12 @@ export function makeTerrainMaterial(ctrl: THREE.Texture, road: THREE.Texture | n
 }
 
 // ------------------------------------------------------------------ water
-export function makeWaterMaterial(): THREE.ShaderMaterial {
-  const uniforms = THREE.UniformsUtils.merge([THREE.UniformsLib.fog, { uTime: G.uTime, uSunDir: G.uSunDir, uSunColor: G.uSunColor, uSky: G.uSkyColor, uHorizon: G.uHorizon, uNight: G.uNight }]);
+export function makeWaterMaterial(opts: { ocean?: boolean } = {}): THREE.ShaderMaterial {
+  const ocean = opts.ocean ?? false;
+  const uniforms = THREE.UniformsUtils.merge([THREE.UniformsLib.fog, {
+    uTime: G.uTime, uSunDir: G.uSunDir, uSunColor: G.uSunColor, uSky: G.uSkyColor, uHorizon: G.uHorizon, uNight: G.uNight,
+    uWaveAmp: { value: ocean ? 1.0 : 0.0 },
+  }]);
   return new THREE.ShaderMaterial({
     uniforms,
     fog: true,
@@ -279,8 +283,25 @@ export function makeWaterMaterial(): THREE.ShaderMaterial {
       #include <common>
       #include <fog_pars_vertex>
       #include <logdepthbuf_pars_vertex>
+      uniform float uTime; uniform float uWaveAmp;
       varying vec3 vWPos;
-      void main(){ vec4 wp = modelMatrix*vec4(position,1.0); vWPos = wp.xyz; vec4 mvPosition = viewMatrix*wp; gl_Position = projectionMatrix*mvPosition; 
+      varying float vWaveH;
+      // large ocean swells (vertex displacement)
+      float swell(vec2 p, float t){
+        float h = 0.0;
+        h += sin(dot(p, vec2(0.0018, 0.0012)) + t*0.55) * 1.8;
+        h += sin(dot(p, vec2(-0.0011, 0.0023)) + t*0.42) * 1.2;
+        h += sin(dot(p, vec2(0.0035, -0.0008)) - t*0.70) * 0.55;
+        h += sin(dot(p, vec2(0.0007, 0.0042)) + t*0.35) * 0.45;
+        h += sin(dot(p, vec2(-0.005, 0.003)) + t*0.9) * 0.18;
+        return h;
+      }
+      void main(){
+        vec4 wp = modelMatrix*vec4(position,1.0);
+        float wh = swell(wp.xz, uTime) * uWaveAmp;
+        wp.y += wh;
+        vWPos = wp.xyz; vWaveH = wh;
+        vec4 mvPosition = viewMatrix*wp; gl_Position = projectionMatrix*mvPosition;
         #include <logdepthbuf_vertex>
         #include <fog_vertex>
       }`,
@@ -288,8 +309,8 @@ export function makeWaterMaterial(): THREE.ShaderMaterial {
       #include <common>
       #include <fog_pars_fragment>
       #include <logdepthbuf_pars_fragment>
-      uniform float uTime; uniform vec3 uSunDir, uSunColor, uSky, uHorizon; uniform float uNight;
-      varying vec3 vWPos;
+      uniform float uTime; uniform vec3 uSunDir, uSunColor, uSky, uHorizon; uniform float uNight; uniform float uWaveAmp;
+      varying vec3 vWPos; varying float vWaveH;
       ${NOISE_GLSL}
       vec2 wv(vec2 p, float t){ return vec2(vnoise(p*0.09+vec2(t*0.05,t*0.03)) + 0.5*vnoise(p*0.31-vec2(t*0.11,t*0.07)) + 0.25*vnoise(p*1.3+vec2(t*0.3,-t*0.2)) + 0.1*vnoise(p*4.7+t*0.6),
                                   vnoise(p*0.11-vec2(t*0.04,t*0.06)+7.0) + 0.5*vnoise(p*0.29+vec2(t*0.09,-t*0.1)+3.0) + 0.25*vnoise(p*1.1+vec2(-t*0.25,t*0.3)) + 0.1*vnoise(p*5.3-t*0.5)); }
@@ -299,17 +320,31 @@ export function makeWaterMaterial(): THREE.ShaderMaterial {
         float dist = length(cameraPosition - vWPos);
         vec2 p = vWPos.xz; float e = 0.6;
         vec2 w0 = wv(p, uTime), wx = wv(p+vec2(e,0.0), uTime), wz = wv(p+vec2(0.0,e), uTime);
-        float amp = 0.35*(1.0 - smoothstep(300.0, 4000.0, dist)) + 0.06;
-        vec3 N = normalize(vec3(-(wx.x-w0.x)/e*amp*2.0, 1.0, -(wz.y-w0.y)/e*amp*2.0));
+        float amp = (0.38*(1.0 - smoothstep(300.0, 4500.0, dist)) + 0.08) * (0.6 + 0.4*uWaveAmp);
+        vec3 N = normalize(vec3(-(wx.x-w0.x)/e*amp*2.2, 1.0, -(wz.y-w0.y)/e*amp*2.2));
+        // blend in large-swell normal from vertex displacement
+        if (uWaveAmp > 0.5) {
+          float ee = 2.5;
+          float hx = (sin(dot(p+vec2(ee,0.0), vec2(0.0018,0.0012))+uTime*0.55)*1.8 + sin(dot(p+vec2(ee,0.0), vec2(-0.0011,0.0023))+uTime*0.42)*1.2 + sin(dot(p+vec2(ee,0.0), vec2(0.0035,-0.0008))-uTime*0.70)*0.55 + sin(dot(p+vec2(ee,0.0), vec2(0.0007,0.0042))+uTime*0.35)*0.45 + sin(dot(p+vec2(ee,0.0), vec2(-0.005,0.003))+uTime*0.9)*0.18);
+          float hz = (sin(dot(p+vec2(0.0,ee), vec2(0.0018,0.0012))+uTime*0.55)*1.8 + sin(dot(p+vec2(0.0,ee), vec2(-0.0011,0.0023))+uTime*0.42)*1.2 + sin(dot(p+vec2(0.0,ee), vec2(0.0035,-0.0008))-uTime*0.70)*0.55 + sin(dot(p+vec2(0.0,ee), vec2(0.0007,0.0042))+uTime*0.35)*0.45 + sin(dot(p+vec2(0.0,ee), vec2(-0.005,0.003))+uTime*0.9)*0.18);
+          vec3 Ns = normalize(vec3(-(hx-vWaveH)/ee, 1.0, -(hz-vWaveH)/ee));
+          N = normalize(mix(Ns, N, 0.45));
+        }
         vec3 R = reflect(-V, N); R.y = abs(R.y);
         float fres = 0.02 + 0.98*pow(1.0 - clamp(dot(N,V),0.0,1.0), 5.0);
         vec3 sky = mix(uHorizon, uSky, pow(clamp(R.y,0.0,1.0), 0.45));
-        vec3 deep = mix(vec3(0.02,0.07,0.10), vec3(0.04,0.11,0.13), w0.x*0.4) * (0.35 + 0.65*(1.0-uNight*0.8));
-        float sp = pow(max(dot(R, normalize(uSunDir)), 0.0), 600.0) * 6.0;
-        vec3 col = mix(deep, sky, clamp(fres*1.1,0.0,1.0)) + uSunColor*sp*(1.0-uNight);
-        // subtle foam / chop highlights
-        col += vec3(0.5)*smoothstep(1.35, 1.6, w0.x+w0.y*0.3)*0.12*(1.0-smoothstep(200.0,1500.0,dist));
-        col *= 1.0 - 0.8*uNight*0.6;
+        vec3 deep = mix(vec3(0.008,0.045,0.075), vec3(0.02,0.09,0.12), w0.x*0.5 + w0.y*0.15) * (0.4 + 0.6*(1.0-uNight*0.85));
+        vec3 shallow = vec3(0.04,0.16,0.18) * (0.5 + 0.5*(1.0-uNight*0.7));
+        float shore = smoothstep(0.0, 120.0, dist);
+        vec3 waterCol = mix(shallow, deep, clamp(shore*0.7 + 0.2, 0.0, 1.0));
+        float sp = pow(max(dot(R, normalize(uSunDir)), 0.0), 900.0) * 8.0;
+        float sp2 = pow(max(dot(R, normalize(uSunDir)), 0.0), 120.0) * 0.35;
+        vec3 col = mix(waterCol, sky, clamp(fres*1.15, 0.0, 1.0)) + uSunColor*(sp + sp2)*(1.0-uNight);
+        // foam / chop highlights
+        float foam = smoothstep(1.28, 1.55, w0.x+w0.y*0.35) * 0.14 * (1.0-smoothstep(250.0,2200.0,dist));
+        foam += smoothstep(1.5, 2.2, vWaveH*0.25 + w0.x*0.6) * 0.08 * uWaveAmp;
+        col = mix(col, vec3(0.72,0.78,0.82), clamp(foam, 0.0, 1.0));
+        col *= 1.0 - 0.75*uNight*0.6;
         gl_FragColor = vec4(col, 1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
