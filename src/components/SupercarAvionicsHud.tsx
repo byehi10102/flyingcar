@@ -1,8 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import { TelemetryData, WingStatus } from '../types/game';
+import { MinimapData } from '../world/ManhattanCity';
 
 interface Props {
   telemetry: TelemetryData;
+  minimap: MinimapData | null;
   onToggleWings: () => void;
   onResetVehicle: () => void;
 }
@@ -39,8 +41,32 @@ function getCardinalDirection(deg: number): string {
   return dirs[Math.round(deg / 45) % 8];
 }
 
+function Minimap({ x, z, heading, data }: { x: number; z: number; heading: number; data: MinimapData | null }) {
+  if (!data) return null;
+  const w = 168;
+  const h = Math.round((w * (data.z1 - data.z0)) / (data.x1 - data.x0));
+  const px = ((x - data.x0) / (data.x1 - data.x0)) * w;
+  const py = ((z - data.z0) / (data.z1 - data.z0)) * h;
+  return (
+    <div className="hud-glass hud-chamfer p-2.5 w-[190px]">
+      <div className="mb-1.5 flex items-center justify-between border-b border-white/10 pb-1">
+        <span className="font-rajdhani text-[10px] font-bold tracking-[0.18em] text-sky-400 uppercase">NAV MAP</span>
+        <span className="font-mono-tech text-[10px] text-slate-400">{Math.round(x)}, {Math.round(z)}</span>
+      </div>
+      <svg width={w} height={h} className="block rounded bg-slate-950/70">
+        <image href={data.image} x={0} y={0} width={w} height={h} preserveAspectRatio="none" />
+        <g transform={`translate(${px},${py}) rotate(${heading})`}>
+          <polygon points="0,-7 5,6 0,3 -5,6" fill="#38bdf8" stroke="#e0f2fe" strokeWidth="1" />
+        </g>
+        <circle cx={px} cy={py} r="9" fill="none" stroke="#38bdf8" strokeOpacity="0.25" />
+      </svg>
+    </div>
+  );
+}
+
 export const SupercarAvionicsHud: React.FC<Props> = ({
   telemetry,
+  minimap,
   onToggleWings,
   onResetVehicle,
 }) => {
@@ -376,7 +402,9 @@ export const SupercarAvionicsHud: React.FC<Props> = ({
         </div>
 
         {/* Bottom-Right Supercar Telemetry Binnacle + Wing Progress + Damage Wireframe */}
-        <div className="hud-glass hud-chamfer flex items-center gap-5 px-5 py-3.5">
+        <div className="flex flex-col items-end gap-2">
+          <Minimap x={telemetry.positionX} z={telemetry.positionZ} heading={telemetry.headingDeg} data={minimap} />
+          <div className="hud-glass hud-chamfer flex items-center gap-5 px-5 py-3.5">
           {/* Wireframe Chassis & Wing Structural Integrity Diagram */}
           <div className="flex flex-col items-center border-r border-white/10 pr-4">
             <svg width="86" height="76" viewBox="-45 -38 90 76">
@@ -533,6 +561,7 @@ export const SupercarAvionicsHud: React.FC<Props> = ({
               </div>
             </div>
           </div>
+        </div>
         </div>
       </div>
     </div>

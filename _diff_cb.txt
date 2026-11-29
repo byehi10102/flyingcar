@@ -1,0 +1,119 @@
+﻿diff --git a/src/world/CityBuilder.ts b/src/world/CityBuilder.ts
+index 4f104de..593943b 100644
+--- a/src/world/CityBuilder.ts
++++ b/src/world/CityBuilder.ts
+@@ -4,17 +4,25 @@ import { WorldTextureSet } from './ProceduralTextures';
+ 
+ export class CityWorld {
+   public group: THREE.Group;
+   public colliders: BuildingCollider[] = [];
+   public elevatedSurfaces: ElevatedSurface[] = [];
++  public readonly waterY = -3.0;
++  public waterUniforms: { uTime: { value: number } } | null = null;
+   private spatialGrid: Map<string, BuildingCollider[]> = new Map();
+   private readonly cellSize = 80;
+ 
+   constructor() {
+     this.group = new THREE.Group();
+   }
+ 
++  public update(dt: number): void {
++    if (this.waterUniforms) {
++      this.waterUniforms.uTime.value += dt;
++    }
++  }
++
+   public addCollider(c: BuildingCollider) {
+     this.colliders.push(c);
+     const minGX = Math.floor(c.minX / this.cellSize);
+     const maxGX = Math.floor(c.maxX / this.cellSize);
+     const minGZ = Math.floor(c.minZ / this.cellSize);
+@@ -239,24 +247,82 @@ export function buildEntireCity(textures: WorldTextureSet): CityWorld {
+   const matWaterTowerWood = new THREE.MeshStandardMaterial({ color: 0x6b4c35, roughness: 0.85 });
+   const matIndustrialTank = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.4, metalness: 0.5 });
+   const matSignalGreen = new THREE.MeshBasicMaterial({ color: 0x10b981 });
+ 
+   // 1. BASE OCEAN / EAST RIVER WATER PLANE & LANDMASS PLATES
+-  const waterGeo = new THREE.PlaneGeometry(7600, 7600);
++  const waterGeo = new THREE.PlaneGeometry(7600, 7600, 192, 192);
+   const waterMat = new THREE.MeshStandardMaterial({
+-    color: 0x12466e,
+-    roughness: 0.18,
+-    metalness: 0.65,
++    color: 0x082a38,
++    roughness: 0.1,
++    metalness: 0.78,
+     envMap: textures.envMap,
+-    envMapIntensity: 1.1,
++    envMapIntensity: 1.5,
+   });
++  const waterUniforms = { uTime: { value: 0 } };
++  waterMat.onBeforeCompile = (shader) => {
++    shader.uniforms.uTime = waterUniforms.uTime;
++    shader.vertexShader = `uniform float uTime;\n` + shader.vertexShader;
++    shader.vertexShader = shader.vertexShader.replace(
++      '#include <beginnormal_vertex>',
++      `
++      #include <beginnormal_vertex>
++      float wnx = position.x;
++      float wnz = position.y;
++      float dhdx = 0.018 * 0.28 * cos(wnx * 0.018 + uTime * 0.9)
++                 + 0.012 * 0.35 * cos((wnx + wnz) * 0.012 + uTime * 0.65)
++                 + 0.035 * 0.12 * (-sin(wnx * 0.035 - wnz * 0.02 + uTime * 1.4));
++      float dhdz = 0.024 * 0.22 * cos(wnz * 0.024 - uTime * 1.15)
++                 + 0.012 * 0.35 * cos((wnx + wnz) * 0.012 + uTime * 0.65)
++                 - 0.02  * 0.12 * (-sin(wnx * 0.035 - wnz * 0.02 + uTime * 1.4));
++      objectNormal = normalize(vec3(-dhdx, -dhdz, 1.0));
++      `
++    );
++    shader.vertexShader = shader.vertexShader.replace(
++      '#include <begin_vertex>',
++      `
++      #include <begin_vertex>
++      float wx = position.x;
++      float wz = position.y;
++      float waveA = sin(wx * 0.018 + uTime * 0.9) * 0.28;
++      float waveB = sin(wz * 0.024 - uTime * 1.15) * 0.22;
++      float waveC = sin((wx + wz) * 0.012 + uTime * 0.65) * 0.35;
++      float waveD = cos(wx * 0.035 - wz * 0.02 + uTime * 1.4) * 0.12;
++      transformed.z += waveA + waveB + waveC + waveD;
++      `
++    );
++  };
++  waterMat.customProgramCacheKey = () => 'nyc-water-v2';
++  world.waterUniforms = waterUniforms;
+   const waterMesh = new THREE.Mesh(waterGeo, waterMat);
+   waterMesh.rotation.x = -Math.PI / 2;
+-  waterMesh.position.y = -1.6;
++  waterMesh.position.y = world.waterY;
+   waterMesh.receiveShadow = true;
+   world.group.add(waterMesh);
+ 
++  // Quay walls & sidewalk edges where streets meet water
++  const quayMat = new THREE.MeshStandardMaterial({ color: 0x6b7278, roughness: 0.86, metalness: 0.08 });
++  const quaySidewalkMat = new THREE.MeshStandardMaterial({ map: textures.sidewalkConcrete, roughness: 0.85 });
++  textures.sidewalkConcrete.repeat.set(1, 1);
++  const addQuay = (cx: number, cz: number, sx: number, sz: number) => {
++    const wallH = Math.abs(world.waterY) + 0.5;
++    const wall = new THREE.Mesh(new THREE.BoxGeometry(sx, wallH, sz), quayMat);
++    wall.position.set(cx, -wallH / 2 + 0.15, cz);
++    wall.receiveShadow = true;
++    world.group.add(wall);
++    const sidewalk = new THREE.Mesh(new THREE.BoxGeometry(sx, 0.35, sz), quaySidewalkMat);
++    sidewalk.position.set(cx, 0.18, cz);
++    sidewalk.receiveShadow = true;
++    world.group.add(sidewalk);
++  };
++  // East River banks (Manhattan east, Brooklyn west)
++  addQuay(223.5, -150, 3.0, 3400);
++  addQuay(576.5, -150, 3.0, 3400);
++  // Hudson River bank (Manhattan west)
++  addQuay(-981.5, -150, 3.0, 3400);
++  // South harbor bank
++  addQuay(300, 1551.5, 2600, 3.0);
++
+   const roadRepeatMat = new THREE.MeshStandardMaterial({
+     map: textures.asphaltRoad,
+     roughness: 0.82,
+     metalness: 0.08,
+   });

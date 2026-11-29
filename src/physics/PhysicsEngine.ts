@@ -22,8 +22,6 @@ export interface InputState {
   arrowRight: boolean;
 }
 
-const SPAWN_POS = new THREE.Vector3(0, 0.0, 240);
-const SPAWN_HEADING = 0; // Facing North (-Z) down Midtown 5th Avenue Skyscraper Canyon
 const MPS_TO_MPH = 2.23694;
 const MPS_TO_KTS = 1.94384;
 const METERS_TO_FEET = 3.28084;
@@ -35,9 +33,9 @@ export class PhysicsEngine {
   private camera: THREE.PerspectiveCamera;
 
   // Spatial & kinematic state
-  public position = new THREE.Vector3().copy(SPAWN_POS);
+  public position = new THREE.Vector3();
   public velocity = new THREE.Vector3();
-  public heading = SPAWN_HEADING; // radians, 0 = -Z, +PI/2 = -X (Three.js Y rotation)
+  public heading = 0; // radians, 0 = -Z, +PI/2 = -X (Three.js Y rotation)
   public pitch = 0; // radians, positive = nose up
   public roll = 0; // radians, positive = right bank
 
@@ -45,6 +43,9 @@ export class PhysicsEngine {
   private yawRate = 0;
   private pitchRate = 0;
   private rollRate = 0;
+
+  // Dev inspection: freeze chase camera so a debug camera can be placed freely
+  public debugCamera = false;
 
   // Driving state
   private forwardSpeed = 0; // m/s along vehicle forward axis
@@ -155,9 +156,10 @@ export class PhysicsEngine {
    * Instant Reset ('R' key) — restores vehicle, health, detached parts, wings, physics, and camera immediately
    */
   public resetToSpawn() {
-    this.position.copy(SPAWN_POS);
+    const sp = this.world.spawn;
+    this.position.set(sp.x, sp.y, sp.z);
     this.velocity.set(0, 0, 0);
-    this.heading = SPAWN_HEADING;
+    this.heading = sp.heading;
     this.pitch = 0;
     this.roll = 0;
     this.yawRate = 0;
@@ -169,7 +171,7 @@ export class PhysicsEngine {
     this.wheelRotation = 0;
     this.suspensionOffset = 0;
     this.isGrounded = true;
-    this.currentSurfaceHeight = 0;
+    this.currentSurfaceHeight = sp.y;
     this.currentSurfaceType = 'ROAD';
 
     this.wingProgress = 0;
@@ -196,8 +198,10 @@ export class PhysicsEngine {
 
     this.cameraShake = 0;
     this.camRoll = 0;
-    this.camPosition.set(SPAWN_POS.x, SPAWN_POS.y + 2.6, SPAWN_POS.z + 7.2);
-    this.camLookTarget.set(SPAWN_POS.x, SPAWN_POS.y + 1.0, SPAWN_POS.z - 12);
+    const sinH = Math.sin(sp.heading);
+    const cosH = Math.cos(sp.heading);
+    this.camPosition.set(sp.x + sinH * 7.2, sp.y + 2.6, sp.z + cosH * 7.2);
+    this.camLookTarget.set(sp.x - sinH * 12, sp.y + 1.0, sp.z - cosH * 12);
     this.syncCarTransform();
     this.updateCamera(0.016, true);
 
@@ -212,56 +216,17 @@ export class PhysicsEngine {
     type: TelemetryData['surfaceType'];
     ceilingY: number | null;
   } {
-    let bestHeight = 0.0;
-    let bestType: TelemetryData['surfaceType'] = 'ROAD';
-    let ceilingY: number | null = null;
+    // Real Manhattan: road decks (bridges included), terrain and water.
+    const ground = this.world.groundAt(x, z, y);
+    let bestHeight = ground.height;
+    let bestType = ground.type;
+    const ceilingY: number | null = null; // shortcut: no tunnel ceilings yet
 
-    // Check water channel if not on a bridge
-    if (this.world.isWaterAt(x, z)) {
-      bestHeight = -1.6;
-      bestType = 'WATER';
-    } else if (x > -375 && x < -95 && z > -550 && z < 50) {
-      bestHeight = 0.15;
-      bestType = 'PARK';
-    }
-
-    // Check elevated surfaces (Bridges, FDR Expressway, Tunnel Roof, Airport Runways)
-    for (let i = 0; i < this.world.elevatedSurfaces.length; i++) {
-      const surf = this.world.elevatedSurfaces[i];
-      if (x >= surf.minX && x <= surf.maxX && z >= surf.minZ && z <= surf.maxZ) {
-        const h = surf.getHeightAt(x, z);
-        if (h !== null) {
-          // If it's a tunnel, check if the car is inside the tunnel vs on top of the tunnel roof!
-          if (surf.surfaceType === 'TUNNEL' && surf.ceilingY !== undefined) {
-            if (y < surf.ceilingY - 1.2) {
-              ceilingY = surf.ceilingY;
-              bestType = 'TUNNEL';
-            } else if (y >= h - 2.5 && h > bestHeight) {
-              bestHeight = h;
-              bestType = 'ROOFTOP';
-            }
-          } else {
-            // Bridge, highway, or runway: if the car is near or above the deck (or ascending its ramp), snap to it
-            if (y >= h - 3.8 && h >= bestHeight) {
-              bestHeight = h;
-              bestType = surf.surfaceType;
-            }
-          }
-        }
-      }
-    }
-
-    // Check building rooftops! If the car is above or landing onto a building's topY, the rooftop is a physical surface!
-    const nearby = this.world.queryCollidersNear(x, z, 6);
-    for (let i = 0; i < nearby.length; i++) {
-      const b = nearby[i];
-      if (b.isLandableRoof && x >= b.minX + 0.4 && x <= b.maxX - 0.4 && z >= b.minZ + 0.4 && z <= b.maxZ - 0.4) {
-        // Vehicle is within the horizontal footprint of the building
-        if (y >= b.topY - 2.2 && b.topY > bestHeight) {
-          bestHeight = b.topY;
-          bestType = 'ROOFTOP';
-        }
-      }
+    // Building rooftops are landable from the real footprint collision data.
+    const roof = this.world.roofAt(x, z, y + 2.2);
+    if (roof > -1e8 && y >= roof - 2.2 && roof > bestHeight) {
+      bestHeight = roof;
+      bestType = 'ROOFTOP';
     }
 
     return { height: bestHeight, type: bestType, ceilingY };
@@ -690,97 +655,50 @@ export class PhysicsEngine {
     const bodyRadius = 1.15;
     const wingSpanRadius = this.wingProgress > 0.35 ? 1.15 + this.wingProgress * 3.6 : bodyRadius;
 
-    const colliders = this.world.queryCollidersNear(this.position.x, this.position.z, wingSpanRadius + 4);
     const carYBottom = this.position.y + 0.15;
     const carYTop = this.position.y + 1.15;
 
-    for (let i = 0; i < colliders.length; i++) {
-      const b = colliders[i];
+    // Resolve against the real building footprint polygons (handles angled streets).
+    const p = { x: this.position.x, z: this.position.z };
+    const out = { nx: 0, nz: 0 };
+    if (!this.world.resolveVehicle(p, wingSpanRadius, carYBottom, carYTop, out)) return;
 
-      // If the vehicle is above the building's roof, it's flying over or driving on the rooftop — not hitting the walls
-      if (carYBottom >= b.topY - 0.35 || carYTop <= b.baseY) continue;
+    this.position.x = p.x;
+    this.position.z = p.z;
+    const nx = out.nx;
+    const nz = out.nz;
 
-      // Closest point on the building's 2D footprint to the car's center
-      const closestX = Math.max(b.minX, Math.min(this.position.x, b.maxX));
-      const closestZ = Math.max(b.minZ, Math.min(this.position.z, b.maxZ));
+    // Wingtip strike when the deployed wings are what clipped the facade
+    if (this.wingProgress > 0.45 && Math.abs(this.forwardSpeed) * MPS_TO_MPH > 18) {
+      const speedMph = Math.abs(this.forwardSpeed) * MPS_TO_MPH;
+      this.applyCrashDamage(
+        Math.min(55, speedMph * 0.45),
+        nx > 0 ? 'LEFT_WING' : 'RIGHT_WING',
+        'WINGTIP BUILDING STRIKE — AERO SURFACE DAMAGED'
+      );
+      this.forwardSpeed *= 0.65;
+      this.yawRate += (nx > 0 ? -1 : 1) * 2.5;
+    }
 
-      const dx = this.position.x - closestX;
-      const dz = this.position.z - closestZ;
-      const distSq = dx * dx + dz * dz;
+    // Compute impact velocity along normal
+    const vn = this.velocity.x * nx + this.velocity.z * nz;
+    const impactMph = Math.abs(vn) * MPS_TO_MPH + (this.isGrounded ? 0 : Math.abs(this.forwardSpeed) * MPS_TO_MPH * 0.5);
 
-      // First check if outer wingtips clipped the building wall
-      if (this.wingProgress > 0.45 && distSq < wingSpanRadius * wingSpanRadius && distSq >= bodyRadius * bodyRadius) {
-        // Wingtip strike!
-        const speedMph = Math.abs(this.forwardSpeed) * MPS_TO_MPH;
-        if (speedMph > 18) {
-          this.applyCrashDamage(
-            Math.min(55, speedMph * 0.45),
-            dx > 0 ? 'LEFT_WING' : 'RIGHT_WING',
-            'WINGTIP BUILDING STRIKE — AERO SURFACE DAMAGED'
-          );
-          this.forwardSpeed *= 0.65;
-          this.yawRate += (dx > 0 ? -1 : 1) * 2.5;
-        }
-      }
+    if (impactMph > 12) {
+      const impactZone = Math.abs(nx) > Math.abs(nz) ? (nx > 0 ? 'LEFT' : 'RIGHT') : 'FRONT';
+      this.applyCrashDamage(impactMph * 0.62, impactZone, 'BUILDING COLLISION IMPACT');
+    }
 
-      // Main chassis collision with building facade
-      if (distSq < bodyRadius * bodyRadius) {
-        const dist = Math.sqrt(distSq) || 0.001;
-        let nx = dx / dist;
-        let nz = dz / dist;
+    // Bounce / deflect velocity
+    this.forwardSpeed *= -0.25;
+    this.velocity.x = nx * 4.5;
+    this.velocity.z = nz * 4.5;
 
-        // If center penetrated inside the AABB, push out along shallowest axis
-        if (dist < 0.05) {
-          const penLeft = Math.abs(this.position.x - b.minX);
-          const penRight = Math.abs(b.maxX - this.position.x);
-          const penFront = Math.abs(this.position.z - b.minZ);
-          const penBack = Math.abs(b.maxZ - this.position.z);
-          const minPen = Math.min(penLeft, penRight, penFront, penBack);
-          if (minPen === penLeft) {
-            this.position.x = b.minX - bodyRadius;
-            nx = -1;
-            nz = 0;
-          } else if (minPen === penRight) {
-            this.position.x = b.maxX + bodyRadius;
-            nx = 1;
-            nz = 0;
-          } else if (minPen === penFront) {
-            this.position.z = b.minZ - bodyRadius;
-            nx = 0;
-            nz = -1;
-          } else {
-            this.position.z = b.maxZ + bodyRadius;
-            nx = 0;
-            nz = 1;
-          }
-        } else {
-          const push = bodyRadius - dist + 0.08;
-          this.position.x += nx * push;
-          this.position.z += nz * push;
-        }
-
-        // Compute impact velocity along normal
-        const vn = this.velocity.x * nx + this.velocity.z * nz;
-        const impactMph = Math.abs(vn) * MPS_TO_MPH + (this.isGrounded ? 0 : Math.abs(this.forwardSpeed) * MPS_TO_MPH * 0.5);
-
-        if (impactMph > 12) {
-          const impactZone = Math.abs(nx) > Math.abs(nz) ? (nx > 0 ? 'LEFT' : 'RIGHT') : 'FRONT';
-          this.applyCrashDamage(impactMph * 0.62, impactZone, 'BUILDING COLLISION IMPACT');
-        }
-
-        // Bounce / deflect velocity
-        this.forwardSpeed *= -0.25;
-        this.velocity.x = nx * 4.5;
-        this.velocity.z = nz * 4.5;
-
-        // If airborne and slammed into a skyscraper, fall down under gravity
-        if (!this.isGrounded) {
-          this.forwardSpeed = Math.max(10, Math.abs(this.forwardSpeed));
-          this.velocity.y = Math.min(this.velocity.y, -4.0);
-          this.pitch = -0.25;
-        }
-        break;
-      }
+    // If airborne and slammed into a skyscraper, fall down under gravity
+    if (!this.isGrounded) {
+      this.forwardSpeed = Math.max(10, Math.abs(this.forwardSpeed));
+      this.velocity.y = Math.min(this.velocity.y, -4.0);
+      this.pitch = -0.25;
     }
   }
 
@@ -1083,6 +1001,7 @@ export class PhysicsEngine {
    * wing transformation framing, collision avoidance, and shake
    */
   private updateCamera(dt: number, instantSnap: boolean) {
+    if (this.debugCamera) return;
     const speedMph = Math.abs(this.forwardSpeed) * MPS_TO_MPH;
     const speedRatio = Math.min(1, speedMph / 180);
 
@@ -1108,6 +1027,12 @@ export class PhysicsEngine {
     const camSurf = this.evaluateSurfaceBeneath(desiredCamPos.x, desiredCamPos.y, desiredCamPos.z);
     if (desiredCamPos.y < camSurf.height + 1.15) {
       desiredCamPos.y = camSurf.height + 1.15;
+    }
+
+    // Keep the chase camera out of building interiors
+    if (this.world.inside(desiredCamPos.x, desiredCamPos.z, desiredCamPos.y)) {
+      const roof = this.world.roofAt(desiredCamPos.x, desiredCamPos.z, 1e5);
+      if (roof > -1e8) desiredCamPos.y = roof + 3;
     }
 
     // Look ahead of the vehicle along its travel vector
@@ -1228,6 +1153,8 @@ export class PhysicsEngine {
       headingDeg,
       pitchDeg,
       rollDeg,
+      positionX: this.position.x,
+      positionZ: this.position.z,
       liftRatio,
       takeoffReady,
       stallWarning,

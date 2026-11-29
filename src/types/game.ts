@@ -54,6 +54,8 @@ export interface TelemetryData {
   headingDeg: number;
   pitchDeg: number;
   rollDeg: number;
+  positionX: number;
+  positionZ: number;
   liftRatio: number; // 0.0 to 1.5+ (1.0 = sufficient lift for takeoff)
   takeoffReady: boolean;
   stallWarning: boolean;
