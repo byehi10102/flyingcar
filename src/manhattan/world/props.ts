@@ -117,18 +117,19 @@ export class PropKit {
     mesh.instanceMatrix.needsUpdate = true;
     if (colors) { mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(colors), 3); }
     mesh.castShadow = shadow; mesh.receiveShadow = false;
+    mesh.matrixAutoUpdate = false;
     mesh.computeBoundingSphere();
     return mesh;
   }
 
   roofMeshes(P: RoofProps): THREE.Object3D[] {
     const out: THREE.Object3D[] = [];
-    const run = (list: number[], geo: THREE.BufferGeometry, tint: C3) => {
+    const run = (list: number[], geo: THREE.BufferGeometry, tint: C3, shadow = false) => {
       const m: number[] = [], c: number[] = [];
       for (let i = 0; i < list.length; i += 8) { mat4(list[i], list[i + 1], list[i + 2], list[i + 6], list[i + 3], list[i + 4], list[i + 5], m); const s = list[i + 7]; c.push(tint[0] * s, tint[1] * s, tint[2] * s); }
-      const mesh = this.inst(geo, this.matProp, m, c); if (mesh) out.push(mesh);
+      const mesh = this.inst(geo, this.matProp, m, c, shadow); if (mesh) out.push(mesh);
     };
-    run(P.box, this.g.box, [1, 1, 1]); run(P.tank, this.g.tank, [1.5, 1.5, 1.5]); run(P.mast, this.g.mast, [1.2, 1.2, 1.2]); run(P.dish, this.g.dish, [1, 1, 1]);
+    run(P.box, this.g.box, [1, 1, 1], false); run(P.tank, this.g.tank, [1.5, 1.5, 1.5], true); run(P.mast, this.g.mast, [1.2, 1.2, 1.2], false); run(P.dish, this.g.dish, [1, 1, 1], false);
     return out;
   }
 }

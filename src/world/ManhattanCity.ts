@@ -42,19 +42,26 @@ export class ManhattanCity {
     G.uHorizon.value.set(0.73, 0.84, 0.95);
 
     this.spawn = this.findSpawn(0, 120);
-    // Prewarm the chunks around the spawn so the first frame is a real street.
+    // Prewarm the chunks around the spawn so the first frame is a real street and skyline.
     const focus = new THREE.Vector3(this.spawn.x, this.spawn.y, this.spawn.z);
-    for (let i = 0; i < 60 && this.inner.pendingNear() > 0; i++) {
+    for (let i = 0; i < 80 && this.inner.pendingNear() > 0; i++) {
       this.inner.update(focus, 24);
     }
-    this.inner.update(focus, 24);
+    // Prebuild initial skyline ring during loading so cross-street/avenue sightlines
+    // are complete from frame 1 and live driving stays at 60 FPS
+    for (let i = 0; i < 36; i++) {
+      this.inner.update(focus, 18);
+    }
 
     this.minimap = this.buildMinimap();
   }
 
   public update(dt: number, focus?: THREE.Vector3): void {
     G.uTime.value += dt;
-    if (focus) this.inner.update(focus, 10);
+    if (focus) {
+      const budget = this.inner.pendingNear() > 0 ? 4.0 : 1.6;
+      this.inner.update(focus, budget);
+    }
   }
 
   public isWaterAt(x: number, z: number): boolean {

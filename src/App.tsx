@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import * as THREE from 'three';
+import { MobileControls } from './components/MobileControls';
 import { SupercarAvionicsHud } from './components/SupercarAvionicsHud';
 import { InputState, PhysicsEngine } from './physics/PhysicsEngine';
 import { TelemetryData } from './types/game';
@@ -53,9 +54,38 @@ const INITIAL_TELEMETRY: TelemetryData = {
   fps: 60,
 };
 
+function detectMobileOrTabletDevice(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  const navWithUAData = navigator as Navigator & { userAgentData?: { mobile?: boolean } };
+  if (navWithUAData.userAgentData?.mobile) return true;
+  const ua = navigator.userAgent || '';
+  if (/Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobile|Tablet/i.test(ua)) {
+    return true;
+  }
+  // iPadOS 13+ Safari reports desktop Macintosh UA with multi-touch support
+  if (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1) {
+    return true;
+  }
+  const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+  const noHover = window.matchMedia?.('(hover: none)').matches ?? false;
+  return coarse && noHover;
+}
+
 export function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const physicsRef = useRef<PhysicsEngine | null>(null);
+  const touchInputRef = useRef<InputState>({
+    w: false,
+    s: false,
+    a: false,
+    d: false,
+    space: false,
+    arrowUp: false,
+    arrowDown: false,
+    arrowLeft: false,
+    arrowRight: false,
+  });
+  const [isMobile, setIsMobile] = useState<boolean>(() => detectMobileOrTabletDevice());
   const [telemetry, setTelemetry] = useState<TelemetryData>(INITIAL_TELEMETRY);
   const [minimap, setMinimap] = useState<MinimapData | null>(null);
   const [loading, setLoading] = useState<{ text: string; fraction: number } | null>({
@@ -63,11 +93,45 @@ export function App() {
     fraction: 0,
   });
 
+  useEffect(() => {
+    const coarseMq = window.matchMedia?.('(pointer: coarse)');
+    const hoverMq = window.matchMedia?.('(hover: none)');
+
+    const syncDeviceType = () => {
+      const detected = detectMobileOrTabletDevice();
+      setIsMobile(detected);
+      if (!detected) {
+        const t = touchInputRef.current;
+        t.w = t.s = t.a = t.d = t.space = false;
+        t.arrowUp = t.arrowDown = t.arrowLeft = t.arrowRight = false;
+      }
+    };
+
+    const onFirstTouch = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') {
+        setIsMobile(true);
+      }
+    };
+    const onTouchStart = () => setIsMobile(true);
+
+    coarseMq?.addEventListener?.('change', syncDeviceType);
+    hoverMq?.addEventListener?.('change', syncDeviceType);
+    window.addEventListener('pointerdown', onFirstTouch, { passive: true });
+    window.addEventListener('touchstart', onTouchStart, { passive: true });
+
+    return () => {
+      coarseMq?.removeEventListener?.('change', syncDeviceType);
+      hoverMq?.removeEventListener?.('change', syncDeviceType);
+      window.removeEventListener('pointerdown', onFirstTouch);
+      window.removeEventListener('touchstart', onTouchStart);
+    };
+  }, []);
+
   const handleToggleWings = useCallback(() => {
     physicsRef.current?.toggleWings();
   }, []);
 
-  const WORLD_BUILD_REV = 'manhattan-signals-v8';
+  const WORLD_BUILD_REV = 'manhattan-watertight-perf-v14';
 
   const handleResetVehicle = useCallback(() => {
     physicsRef.current?.resetToSpawn();
@@ -81,16 +145,17 @@ export function App() {
     let cleanup: (() => void) | null = null;
 
     const init = async () => {
-      // 1. Initialize WebGL Renderer with ACES Filmic Tone Mapping & Soft Shadows
+      // 1. Initialize WebGL Renderer with ACES Filmic Tone Mapping & Hardware Early-Z Depth Buffer
       const renderer = new THREE.WebGLRenderer({
         antialias: true,
         powerPreference: 'high-performance',
-        logarithmicDepthBuffer: true,
       });
       renderer.setSize(window.innerWidth, window.innerHeight);
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
       renderer.shadowMap.enabled = true;
-      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      renderer.shadowMap.type = THREE.PCFShadowMap;
+      renderer.shadowMap.autoUpdate = false;
+      renderer.shadowMap.needsUpdate = true;
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
       renderer.toneMappingExposure = 1.08;
       container.innerHTML = '';
@@ -99,13 +164,13 @@ export function App() {
       // 2. Scene & Atmospheric Sunny Daylight Sky + Horizon Haze
       const scene = new THREE.Scene();
       scene.background = new THREE.Color(0x5fa2e2);
-      scene.fog = new THREE.FogExp2(0xbad6f2, 0.00011);
+      scene.fog = new THREE.FogExp2(0xbad6f2, 0.00013);
 
       const camera = new THREE.PerspectiveCamera(
         62,
         window.innerWidth / window.innerHeight,
-        0.4,
-        45000
+        0.65,
+        18000
       );
 
       // 3. Sunny Daylight Lighting (Hemisphere Sky Bounce + Shadow-Casting Sun)
@@ -116,10 +181,10 @@ export function App() {
       const sunLight = new THREE.DirectionalLight(0xfff5e4, 2.25);
       sunLight.position.set(160, 280, 140);
       sunLight.castShadow = true;
-      sunLight.shadow.mapSize.width = 2048;
-      sunLight.shadow.mapSize.height = 2048;
+      sunLight.shadow.mapSize.width = 1536;
+      sunLight.shadow.mapSize.height = 1536;
       sunLight.shadow.camera.near = 20;
-      sunLight.shadow.camera.far = 650;
+      sunLight.shadow.camera.far = 620;
       const shadowBound = 135;
       sunLight.shadow.camera.left = -shadowBound;
       sunLight.shadow.camera.right = shadowBound;
@@ -303,29 +368,65 @@ export function App() {
       let animationFrameId = 0;
       let lastTime = performance.now();
       let hudUpdateTimer = 0;
+      let shadowFrame = 0;
+      let lastShadowX = 1e9;
+      let lastShadowZ = 1e9;
+      let lastNearCount = -1;
+      const combinedInput: InputState = {
+        w: false,
+        s: false,
+        a: false,
+        d: false,
+        space: false,
+        arrowUp: false,
+        arrowDown: false,
+        arrowLeft: false,
+        arrowRight: false,
+      };
 
       const animate = (now: number) => {
         animationFrameId = requestAnimationFrame(animate);
         const rawDt = (now - lastTime) / 1000;
         lastTime = now;
 
-        const latestTelemetry = physics.update(rawDt, input);
+        const touch = touchInputRef.current;
+        combinedInput.w = input.w || touch.w;
+        combinedInput.s = input.s || touch.s;
+        combinedInput.a = input.a || touch.a;
+        combinedInput.d = input.d || touch.d;
+        combinedInput.space = input.space || touch.space;
+        combinedInput.arrowUp = input.arrowUp || touch.arrowUp;
+        combinedInput.arrowDown = input.arrowDown || touch.arrowDown;
+        combinedInput.arrowLeft = input.arrowLeft || touch.arrowLeft;
+        combinedInput.arrowRight = input.arrowRight || touch.arrowRight;
+
+        const latestTelemetry = physics.update(rawDt, combinedInput);
         cityWorld.update(rawDt, physics.position);
 
-        // Update sun shadow frustum target to follow the player car seamlessly across the city
-        sunLight.position.set(
-          physics.position.x + 150,
-          physics.position.y + 260,
-          physics.position.z + 130
-        );
-        sunLight.target.position.copy(physics.position);
-        sunLight.target.updateMatrixWorld();
+        shadowFrame++;
+        const nearCount = cityWorld.inner.stats.near;
+        const movedShadowSq =
+          (physics.position.x - lastShadowX) ** 2 + (physics.position.z - lastShadowZ) ** 2;
+        if (shadowFrame >= 3 || movedShadowSq > 0.25 || nearCount !== lastNearCount) {
+          shadowFrame = 0;
+          lastShadowX = physics.position.x;
+          lastShadowZ = physics.position.z;
+          lastNearCount = nearCount;
+          sunLight.position.set(
+            physics.position.x + 150,
+            physics.position.y + 260,
+            physics.position.z + 130
+          );
+          sunLight.target.position.copy(physics.position);
+          sunLight.target.updateMatrixWorld();
+          renderer.shadowMap.needsUpdate = true;
+        }
 
         renderer.render(scene, camera);
 
-        // Throttle React HUD state updates to ~25 Hz for ultra-smooth 60fps rendering
+        // Throttle React HUD state updates to ~20 Hz for ultra-smooth 60fps rendering
         hudUpdateTimer += rawDt;
-        if (hudUpdateTimer >= 0.04) {
+        if (hudUpdateTimer >= 0.05) {
           hudUpdateTimer = 0;
           setTelemetry(latestTelemetry);
         }
@@ -350,7 +451,7 @@ export function App() {
   }, [WORLD_BUILD_REV]);
 
   return (
-    <div className="relative h-screen w-screen overflow-hidden bg-black select-none">
+    <div className="relative h-dvh w-screen overflow-hidden bg-black select-none">
       {/* Full-Viewport 3D WebGL Canvas Container */}
       <div ref={mountRef} className="h-full w-full" />
 
@@ -358,9 +459,19 @@ export function App() {
       <SupercarAvionicsHud
         telemetry={telemetry}
         minimap={minimap}
+        isMobile={isMobile}
         onToggleWings={handleToggleWings}
         onResetVehicle={handleResetVehicle}
       />
+
+      {/* Auto-detected Mobile/Tablet Controls: Left WASD + Green Transform, Right Blue Brake + Arrows */}
+      {isMobile && (
+        <MobileControls
+          touchInputRef={touchInputRef}
+          onToggleWings={handleToggleWings}
+          wingsDeployedOrDeploying={telemetry.wingTarget === 1}
+        />
+      )}
 
       {/* Real-city dataset loading progress */}
       {loading && (
