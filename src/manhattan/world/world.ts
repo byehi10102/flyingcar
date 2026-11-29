@@ -91,7 +91,7 @@ export class World {
     const wp = buildWaterAndPiers(this.w, c.cx, c.cz, false, null);
     this.mesh(wp.lakes.toGeometry(), this.mats.water, g, false, false);
     this.mesh(wp.piers.toGeometry(), this.mats.pier, g, false, false);
-    for (const o of buildTreeMeshes(this.kit, this.w, this.net, this.idx, c.cx, c.cz, false)) g.add(o);
+    for (const o of buildTreeMeshes(this.kit, this.w, this.net, this.idx, c.cx, c.cz, false, this.col)) g.add(o);
     g.matrixAutoUpdate = false;
     this.scene.add(g);
     c.far = g;
@@ -126,9 +126,9 @@ export class World {
     this.mesh(B.toGeometry(), this.mats.bld, g, true, true);
     for (const o of this.kit.roofMeshes(props)) g.add(o);
     yield;
-    for (const o of buildChunkProps(this.kit, this.w, this.net, this.idx, c.cx, c.cz, road)) g.add(o);
+    for (const o of buildChunkProps(this.kit, this.w, this.net, this.idx, c.cx, c.cz, road, this.col)) g.add(o);
     yield;
-    for (const o of buildTreeMeshes(this.kit, this.w, this.net, this.idx, c.cx, c.cz, true)) g.add(o);
+    for (const o of buildTreeMeshes(this.kit, this.w, this.net, this.idx, c.cx, c.cz, true, this.col, road)) g.add(o);
     g.matrixAutoUpdate = false;
     this.scene.add(g);
     c.near = g;
