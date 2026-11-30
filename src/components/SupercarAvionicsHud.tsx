@@ -32,9 +32,9 @@ function formatWingStatusLabel(status: WingStatus): string {
 }
 
 function getPartStrokeColor(dmgValue: number): string {
-  if (dmgValue >= 0.95) return '#EF4444'; // Detached / Critical
-  if (dmgValue >= 0.25) return '#F59E0B'; // Deformed / Damaged
-  return '#38BDF8'; // Intact Nominal
+  if (dmgValue >= 0.95) return '#EF4444';
+  if (dmgValue >= 0.25) return '#F59E0B';
+  return '#38BDF8';
 }
 
 function getCardinalDirection(deg: number): string {
@@ -42,24 +42,49 @@ function getCardinalDirection(deg: number): string {
   return dirs[Math.round(deg / 45) % 8];
 }
 
-function Minimap({ x, z, heading, data }: { x: number; z: number; heading: number; data: MinimapData | null }) {
+function Minimap({
+  x,
+  z,
+  heading,
+  data,
+  compact = false,
+}: {
+  x: number;
+  z: number;
+  heading: number;
+  data: MinimapData | null;
+  compact?: boolean;
+}) {
   if (!data) return null;
-  const w = 152;
-  const h = Math.round((w * (data.z1 - data.z0)) / (data.x1 - data.x0));
+  const w = compact ? 86 : 152;
+  const maxH = compact ? 118 : 999;
+  const rawH = Math.round((w * (data.z1 - data.z0)) / (data.x1 - data.x0));
+  const h = Math.min(maxH, rawH);
   const px = ((x - data.x0) / (data.x1 - data.x0)) * w;
   const py = ((z - data.z0) / (data.z1 - data.z0)) * h;
   return (
-    <div className="hud-glass hud-chamfer p-2 w-[172px]">
-      <div className="mb-1 flex items-center justify-between border-b border-white/10 pb-1">
-        <span className="font-rajdhani text-[10px] font-bold tracking-[0.18em] text-sky-400 uppercase">NAV MAP</span>
-        <span className="font-mono-tech text-[10px] text-slate-400">{Math.round(x)}, {Math.round(z)}</span>
+    <div className={`hud-glass hud-chamfer ${compact ? 'p-1 w-[96px]' : 'p-2 w-[172px]'}`}>
+      <div className="mb-0.5 flex items-center justify-between border-b border-white/10 pb-0.5">
+        <span className={`font-rajdhani font-bold tracking-[0.15em] text-sky-400 uppercase ${compact ? 'text-[8px]' : 'text-[10px]'}`}>
+          MAP
+        </span>
+        {!compact && (
+          <span className="font-mono-tech text-[10px] text-slate-400">
+            {Math.round(x)}, {Math.round(z)}
+          </span>
+        )}
       </div>
       <svg width={w} height={h} className="block rounded bg-slate-950/70">
         <image href={data.image} x={0} y={0} width={w} height={h} preserveAspectRatio="none" />
         <g transform={`translate(${px},${py}) rotate(${heading})`}>
-          <polygon points="0,-7 5,6 0,3 -5,6" fill="#38bdf8" stroke="#e0f2fe" strokeWidth="1" />
+          <polygon
+            points={compact ? '0,-5 3.5,4 0,2 -3.5,4' : '0,-7 5,6 0,3 -5,6'}
+            fill="#38bdf8"
+            stroke="#e0f2fe"
+            strokeWidth="1"
+          />
         </g>
-        <circle cx={px} cy={py} r="9" fill="none" stroke="#38bdf8" strokeOpacity="0.25" />
+        <circle cx={px} cy={py} r={compact ? '6' : '9'} fill="none" stroke="#38bdf8" strokeOpacity="0.25" />
       </svg>
     </div>
   );
@@ -74,10 +99,21 @@ export const SupercarAvionicsHud: React.FC<Props> = ({
 }) => {
   const [showControls, setShowControls] = useState(() => !isMobile);
   const [showMobileMap, setShowMobileMap] = useState(false);
+  const [isWideMobile, setIsWideMobile] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 520 : false
+  );
 
   useEffect(() => {
     setShowControls(!isMobile);
   }, [isMobile]);
+
+  useEffect(() => {
+    const onResize = () => {
+      setIsWideMobile(window.innerWidth >= 520);
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -94,13 +130,211 @@ export const SupercarAvionicsHud: React.FC<Props> = ({
   const rpmPercent = Math.min(100, Math.max(0, (telemetry.rpm / 8500) * 100));
   const liftPercent = Math.min(100, Math.round(telemetry.liftRatio * 100));
 
+  // ===========================================================================
+  // ULTRA-COMPACT SCALED-DOWN MOBILE HUD (BOTH PORTRAIT & LANDSCAPE PHONES)
+  // ===========================================================================
+  if (isMobile) {
+    return (
+      <div
+        style={{
+          paddingTop: 'max(6px, env(safe-area-inset-top, 0px))',
+          paddingLeft: 'max(8px, env(safe-area-inset-left, 0px))',
+          paddingRight: 'max(8px, env(safe-area-inset-right, 0px))',
+        }}
+        className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between select-none"
+      >
+        {/* Top Micro-Row: Reset (Left), Slim Heading/Mode Pill (Center), Map Toggle (Right) */}
+        <div className="relative flex items-start justify-between gap-1.5">
+          <button
+            type="button"
+            onClick={onResetVehicle}
+            className="pointer-events-auto hud-glass rounded px-2 py-1 font-rajdhani text-[9px] font-bold tracking-wider text-amber-300 uppercase active:scale-95"
+          >
+            RESET
+          </button>
+
+          <div className="flex flex-1 flex-col items-center gap-1 min-w-0">
+            <div className="hud-glass rounded-full flex items-center gap-2 px-2.5 py-0.5 max-w-full">
+              <span className="font-mono-tech text-[9px] font-bold text-sky-300">
+                {String(telemetry.headingDeg).padStart(3, '0')}° {getCardinalDirection(telemetry.headingDeg)}
+              </span>
+              <span className="h-2.5 w-px bg-white/15" />
+              <span
+                className={`font-rajdhani text-[9px] font-bold tracking-wider uppercase ${
+                  telemetry.mode === 'EXPLODED' || telemetry.mode === 'CRASHED'
+                    ? 'text-red-300'
+                    : isAirborne
+                    ? 'text-sky-300'
+                    : telemetry.takeoffReady
+                    ? 'text-emerald-300'
+                    : 'text-slate-200'
+                }`}
+              >
+                {telemetry.mode === 'TRANSFORMING_TO_FLIGHT'
+                  ? 'TRANSFORM'
+                  : telemetry.mode === 'READY_FOR_TAKEOFF'
+                  ? 'TAKEOFF RDY'
+                  : telemetry.mode}
+              </span>
+              <span className="h-2.5 w-px bg-white/15" />
+              <span className="font-mono-tech text-[8px] text-slate-400">{telemetry.fps}FPS</span>
+            </div>
+
+            {/* Compact single-line takeoff prompt or status alert */}
+            {!isAirborne && telemetry.wingProgress >= 0.95 && telemetry.mode !== 'EXPLODED' ? (
+              <div
+                className={`rounded-full px-2.5 py-0.5 font-rajdhani text-[8.5px] font-bold tracking-wider uppercase border backdrop-blur-sm ${
+                  telemetry.takeoffReady
+                    ? 'bg-emerald-950/80 border-emerald-400/60 text-emerald-300 animate-pulse'
+                    : 'bg-slate-950/70 border-white/15 text-slate-300'
+                }`}
+              >
+                {telemetry.takeoffReady
+                  ? 'HOLD [W] + PULL RIGHT STICK [▼] TO TAKE OFF'
+                  : `SPEED FOR TAKEOFF: ${telemetry.speedMph}/78 MPH`}
+              </div>
+            ) : (
+              telemetry.statusBanner && (
+                <div
+                  className={`hud-glass rounded px-2 py-0.5 font-rajdhani text-[8.5px] font-bold tracking-wider text-center uppercase max-w-[250px] truncate ${
+                    telemetry.statusBannerSeverity === 'danger'
+                      ? 'border-red-500/60 text-red-200'
+                      : telemetry.statusBannerSeverity === 'warning'
+                      ? 'border-amber-400/60 text-amber-200'
+                      : 'border-emerald-400/50 text-emerald-200'
+                  }`}
+                >
+                  {telemetry.statusBanner}
+                </div>
+              )
+            )}
+          </div>
+
+          <div className="pointer-events-auto flex flex-col items-end gap-1">
+            <button
+              type="button"
+              onClick={() => setShowMobileMap((prev) => !prev)}
+              className="hud-glass rounded px-2 py-1 font-rajdhani text-[9px] font-bold tracking-wider text-sky-300 uppercase active:scale-95"
+            >
+              {showMobileMap ? '✕ MAP' : 'MAP'}
+            </button>
+            {showMobileMap && (
+              <Minimap
+                x={telemetry.positionX}
+                z={telemetry.positionZ}
+                heading={telemetry.headingDeg}
+                data={minimap}
+                compact
+              />
+            )}
+          </div>
+        </div>
+
+        {/* Center Minimal Flight Reticle (ONLY while airborne, scaled down 55%) */}
+        {isAirborne && (
+          <div className="mx-auto my-auto flex flex-col items-center justify-center">
+            <svg width="108" height="72" viewBox="-140 -95 280 190" className="overflow-visible opacity-45">
+              <path
+                d="M -42 0 L -14 0 L -8 6 M 42 0 L 14 0 L 8 6 M -3 0 L 3 0"
+                stroke="#38BDF8"
+                strokeWidth="2.4"
+                fill="none"
+              />
+              <g
+                transform={`rotate(${-telemetry.rollDeg}) translate(0, ${Math.max(
+                  -50,
+                  Math.min(50, telemetry.pitchDeg * 2.0)
+                )})`}
+              >
+                <line x1="-80" y1="0" x2="-24" y2="0" stroke="#10B981" strokeWidth="2" />
+                <line x1="24" y1="0" x2="80" y2="0" stroke="#10B981" strokeWidth="2" />
+              </g>
+            </svg>
+            {telemetry.stallWarning && (
+              <div className="rounded bg-red-600/80 px-2 py-0.5 font-rajdhani text-[8px] font-bold tracking-wider text-white uppercase animate-pulse">
+                STALL // ADD THRUST
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Bottom-Center Micro Telemetry Pill:
+            In Landscape (>=520px wide), sits flush at bottom BETWEEN the two joycon clusters.
+            In Portrait (<520px wide), sits cleanly just above the 76px joycons. */}
+        <div
+          style={{
+            marginBottom: isWideMobile
+              ? 'max(14px, calc(env(safe-area-inset-bottom, 0px) + 8px))'
+              : 'calc(max(14px, env(safe-area-inset-bottom, 0px) + 8px) + 88px)',
+          }}
+          className="mx-auto flex items-center justify-center"
+        >
+          <div className="hud-glass rounded-lg flex flex-col px-2.5 py-1 min-w-[146px]">
+            <div className="flex items-center justify-between gap-2.5">
+              {/* Compact Speed + Gear */}
+              <div className="flex items-baseline gap-1">
+                <span className="font-orbitron text-lg font-extrabold leading-none text-white">
+                  {String(telemetry.speedMph).padStart(3, '0')}
+                </span>
+                <span className="font-rajdhani text-[8px] font-bold text-slate-400 uppercase">MPH</span>
+                <span className="ml-0.5 rounded bg-white/10 px-1 py-px font-orbitron text-[8px] font-bold text-sky-300 border border-white/15">
+                  {telemetry.gear}
+                </span>
+              </div>
+
+              {/* Hull + Alt/Wing% */}
+              <div className="flex flex-col items-end font-mono-tech text-[8px] leading-tight">
+                <span
+                  className={
+                    telemetry.health > 65
+                      ? 'text-emerald-400'
+                      : telemetry.health > 30
+                      ? 'text-amber-400'
+                      : 'text-red-400'
+                  }
+                >
+                  HULL {telemetry.health}%
+                </span>
+                <span className="text-sky-300">
+                  {isAirborne
+                    ? `ALT ${telemetry.altitudeAglFeet}FT`
+                    : `WING ${Math.round(telemetry.wingProgress * 100)}%`}
+                </span>
+              </div>
+            </div>
+
+            {/* Thin dual progress bar (RPM or Wing deployment) */}
+            <div className="mt-1 h-[3px] w-full overflow-hidden rounded-full bg-white/10">
+              <div
+                className={`h-full transition-all duration-75 ${
+                  telemetry.wingProgress > 0.02 && telemetry.wingProgress < 0.99
+                    ? 'bg-emerald-400'
+                    : rpmPercent > 86
+                    ? 'bg-gradient-to-r from-sky-400 via-amber-400 to-red-500'
+                    : 'bg-gradient-to-r from-sky-500 to-cyan-300'
+                }`}
+                style={{
+                  width: `${
+                    telemetry.wingProgress > 0.02 && telemetry.wingProgress < 0.99
+                      ? Math.round(telemetry.wingProgress * 100)
+                      : rpmPercent
+                  }%`,
+                }}
+              />
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // ===========================================================================
+  // DESKTOP / KEYBOARD FULL COCKPIT HUD
+  // ===========================================================================
   return (
     <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-2.5 sm:p-5">
-      {/* =====================================================================
-          TOP ROW: QUICK ACTIONS (LEFT), COMPASS & STATUS (CENTER), NAV MAP (RIGHT)
-         ===================================================================== */}
+      {/* TOP ROW: QUICK ACTIONS (LEFT), COMPASS & STATUS (CENTER), NAV MAP (RIGHT) */}
       <div className="relative flex items-start justify-between gap-2">
-        {/* Top-Left: Reset & Controls Legend Popover */}
         <div className="pointer-events-auto flex flex-col items-start gap-2">
           <div className="flex items-center gap-1.5">
             <button
@@ -108,17 +342,15 @@ export const SupercarAvionicsHud: React.FC<Props> = ({
               onClick={onResetVehicle}
               className="hud-glass rounded px-2.5 py-1.5 font-rajdhani text-[11px] font-bold tracking-wider text-amber-300 uppercase hover:bg-white/15 active:scale-95 transition"
             >
-              {isMobile ? 'RESET' : '[R] RESET'}
+              [R] RESET
             </button>
-            {!isMobile && (
-              <button
-                type="button"
-                onClick={() => setShowControls((prev) => !prev)}
-                className="hud-glass rounded px-2.5 py-1.5 font-rajdhani text-[11px] font-bold tracking-wider text-slate-300 uppercase hover:text-white active:scale-95 transition"
-              >
-                {showControls ? '[H] HIDE KEYS' : '[H] KEYS'}
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => setShowControls((prev) => !prev)}
+              className="hud-glass rounded px-2.5 py-1.5 font-rajdhani text-[11px] font-bold tracking-wider text-slate-300 uppercase hover:text-white active:scale-95 transition"
+            >
+              {showControls ? '[H] HIDE KEYS' : '[H] KEYS'}
+            </button>
           </div>
 
           {showControls && (
@@ -177,7 +409,6 @@ export const SupercarAvionicsHud: React.FC<Props> = ({
         {/* Top-Center: Compass Heading Tape, District & Alerts */}
         <div className="flex flex-1 flex-col items-center gap-1.5 min-w-0">
           <div className="hud-glass hud-chamfer flex flex-wrap items-center justify-center gap-2.5 sm:gap-5 px-3 py-1.5 sm:px-5 sm:py-2 max-w-full">
-            {/* District & Surface Badge */}
             <div className="hidden md:flex items-center gap-2.5 border-r border-white/15 pr-4">
               <span className="h-2 w-2 rounded-full bg-sky-400 shadow-[0_0_8px_#38bdf8]" />
               <div>
@@ -190,7 +421,6 @@ export const SupercarAvionicsHud: React.FC<Props> = ({
               </div>
             </div>
 
-            {/* Digital Compass Tape */}
             <div className="flex items-center gap-2 sm:gap-3">
               <div className="hidden sm:block font-mono-tech text-xs text-slate-400">
                 {String((telemetry.headingDeg + 345) % 360).padStart(3, '0')}°
@@ -203,7 +433,6 @@ export const SupercarAvionicsHud: React.FC<Props> = ({
               </div>
             </div>
 
-            {/* Mode & FPS */}
             <div className="flex items-center gap-2 sm:gap-3 sm:border-l border-white/15 sm:pl-4">
               <div
                 className={`rounded px-2 py-0.5 font-rajdhani text-[11px] sm:text-xs font-bold tracking-wider uppercase ${
@@ -222,7 +451,6 @@ export const SupercarAvionicsHud: React.FC<Props> = ({
             </div>
           </div>
 
-          {/* Dynamic Status / Takeoff / Touchdown Banner */}
           {telemetry.statusBanner && (
             <div
               className={`hud-glass rounded px-3 py-1 font-rajdhani text-[11px] sm:text-xs font-bold tracking-[0.14em] text-center uppercase transition-all max-w-xl ${
@@ -239,7 +467,6 @@ export const SupercarAvionicsHud: React.FC<Props> = ({
             </div>
           )}
 
-          {/* Take-off prompt when wings are locked on the ground */}
           {!isAirborne && telemetry.wingProgress >= 0.95 && telemetry.mode !== 'EXPLODED' && (
             <div
               className={`rounded-full px-3.5 py-0.5 font-rajdhani text-[11px] sm:text-xs font-bold tracking-[0.12em] text-center uppercase border backdrop-blur-md ${
@@ -249,43 +476,28 @@ export const SupercarAvionicsHud: React.FC<Props> = ({
               }`}
             >
               {telemetry.takeoffReady
-                ? isMobile
-                  ? 'LIFT READY — PULL RIGHT STICK [▼] FOR TAKEOFF'
-                  : 'LIFT VELOCITY ACHIEVED — HOLD [DOWN ARROW] TO PITCH UP & TAKE OFF'
+                ? 'LIFT VELOCITY ACHIEVED — HOLD [DOWN ARROW] TO PITCH UP & TAKE OFF'
                 : `ACCELERATE TO 78+ MPH FOR TAKEOFF (${telemetry.speedMph} / 78 MPH)`}
             </div>
           )}
         </div>
 
-        {/* Top-Right: Nav Map (always visible on md+, toggleable on mobile) */}
         <div className="pointer-events-auto flex flex-col items-end gap-1.5">
-          <button
-            type="button"
-            onClick={() => setShowMobileMap((prev) => !prev)}
-            className="md:hidden hud-glass rounded px-2.5 py-1.5 font-rajdhani text-[11px] font-bold tracking-wider text-sky-300 uppercase"
-          >
-            {showMobileMap ? 'HIDE MAP' : 'MAP'}
-          </button>
-          <div className={`${showMobileMap ? 'block' : 'hidden'} md:block`}>
-            <Minimap
-              x={telemetry.positionX}
-              z={telemetry.positionZ}
-              heading={telemetry.headingDeg}
-              data={minimap}
-            />
-          </div>
+          <Minimap
+            x={telemetry.positionX}
+            z={telemetry.positionZ}
+            heading={telemetry.headingDeg}
+            data={minimap}
+          />
         </div>
       </div>
 
-      {/* =====================================================================
-          CENTER AVIONICS ARTIFICIAL HORIZON & FLIGHT TAPES (WHEN WINGS ACTIVE)
-         ===================================================================== */}
+      {/* CENTER AVIONICS ARTIFICIAL HORIZON & FLIGHT TAPES */}
       <div
         className={`relative my-auto flex items-center justify-between transition-opacity duration-500 ${
           isAeroActive ? 'opacity-100' : 'opacity-0 pointer-events-none'
         }`}
       >
-        {/* Left Avionics Tape: Airspeed (KTS) & Lift Readiness Bar */}
         <div className="hud-glass hud-chamfer ml-1 sm:ml-2 hidden sm:flex flex-col gap-2 p-3 w-34">
           <div className="flex items-center justify-between border-b border-white/10 pb-1">
             <span className="font-rajdhani text-[10px] font-bold tracking-[0.18em] text-sky-400 uppercase">
@@ -327,14 +539,8 @@ export const SupercarAvionicsHud: React.FC<Props> = ({
           </div>
         </div>
 
-        {/* Center Minimalist Pitch & Roll Artificial Horizon SVG Reticle */}
         <div className="relative mx-auto flex flex-col items-center justify-center">
-          <svg
-            width="240"
-            height="170"
-            viewBox="-140 -95 280 190"
-            className="overflow-visible opacity-65"
-          >
+          <svg width="240" height="170" viewBox="-140 -95 280 190" className="overflow-visible opacity-65">
             <path
               d="M -42 0 L -14 0 L -8 6 M 42 0 L 14 0 L 8 6 M -3 0 L 3 0"
               stroke="#38BDF8"
@@ -385,7 +591,6 @@ export const SupercarAvionicsHud: React.FC<Props> = ({
           )}
         </div>
 
-        {/* Right Avionics Tape: Altitude (FT ASL & AGL) + Vertical Speed (FPM) */}
         <div className="hud-glass hud-chamfer mr-1 sm:mr-2 hidden sm:flex flex-col gap-2 p-3 w-36">
           <div className="flex items-center justify-between border-b border-white/10 pb-1">
             <span className="font-rajdhani text-[10px] font-bold tracking-[0.18em] text-sky-400 uppercase">
@@ -412,18 +617,9 @@ export const SupercarAvionicsHud: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* =====================================================================
-          BOTTOM-CENTER SUPERCAR TELEMETRY BINNACLE
-          Centered cleanly between Left & Right Joycon clusters on lg+,
-          and elevated cleanly above the Joycon row on compact mobile screens.
-         ===================================================================== */}
-      <div
-        className={`mx-auto flex items-end justify-center ${
-          isMobile ? 'mb-29 sm:mb-36 lg:mb-0' : 'mb-0'
-        }`}
-      >
+      {/* BOTTOM-CENTER SUPERCAR TELEMETRY BINNACLE */}
+      <div className="mx-auto flex items-end justify-center">
         <div className="hud-glass hud-chamfer flex items-center gap-3.5 px-3.5 py-2 sm:px-4 sm:py-2.5">
-          {/* Wireframe Chassis & Wing Structural Integrity Diagram (desktop/tablet) */}
           <div className="hidden sm:flex flex-col items-center border-r border-white/10 pr-3.5">
             <svg width="68" height="60" viewBox="-45 -38 90 76">
               {telemetry.wingProgress > 0.05 && (
@@ -503,7 +699,6 @@ export const SupercarAvionicsHud: React.FC<Props> = ({
             </div>
           </div>
 
-          {/* Speedometer, RPM Bar, Gear & Wing Mechanical Progress */}
           <div className="flex flex-col min-w-[175px] sm:min-w-[205px]">
             <div className="mb-1 flex items-center justify-between font-mono-tech text-[10px] text-slate-400">
               <span>V12 // {telemetry.rpm} RPM</span>
