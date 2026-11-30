@@ -637,9 +637,10 @@ export class PhysicsEngine {
     // Follow hill height and HARD-CLAMP above minSafeY so zero ground penetration ever occurs!
     const yDiff = plane.minSafeY - prevY;
     if (yDiff >= 0) {
-      // Climbing uphill or hitting curb: snap cleanly onto surface (zero underground lag!)
+      // Climbing uphill or hopping curb: snap cleanly onto surface without launching off curb steps
       this.position.y = plane.minSafeY;
-      this.velocity.y = yDiff / Math.max(dt, 0.004);
+      const rawVy = yDiff / Math.max(dt, 0.008);
+      this.velocity.y = yDiff > 0.08 ? Math.min(2.6, rawVy * 0.25) : rawVy;
       this.suspensionOffset = THREE.MathUtils.clamp(-yDiff * 0.25, -0.05, 0.04);
     } else {
       // Cresting a hill or going downhill: if airborne trajectory arcs well above fast-dropping slope, catch air!

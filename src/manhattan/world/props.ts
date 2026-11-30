@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { WorldData, demAt, landAt, hash2, valueNoise, pointInRing } from './data';
-import { RoadNet, CHUNK, WX0, WZ0, chunkKey, chunkCoord, RoadChunkOut, Junction, JEnd } from './roads';
+import { RoadNet, CHUNK, WX0, WZ0, chunkKey, chunkCoord, RoadChunkOut, Junction, JEnd, SIDEWALK } from './roads';
 import { GBuf } from './buf';
 import { makeVertexColorMaterial } from './materials';
 import { RoofProps } from './buildings';
@@ -285,7 +285,7 @@ function isSidewalkClear(
   allowPedPromenade = false,
 ): boolean {
   if (!landAt(w, x, z) || inInlandLake(w, x, z)) return false;
-  if (!isMaskClear(road, x0, z0, x, z, Math.max(0.45, roadPad - 0.35))) return false;
+  if (!isMaskClear(road, x0, z0, x, z, Math.max(0.35, roadPad - 1.05))) return false;
   const gy = demAt(w, x, z);
   if (col && col.nearSolid(x, z, solidPad, gy + 1.0)) return false;
 
@@ -657,7 +657,7 @@ export function buildChunkProps(
           }
           placedSignals.push(sx, sz);
           placedPoles.push(sx, sz);
-          emitProp('signal', sx, demAt(w, sx, sz) + 0.15, sz, sig.rot);
+          emitProp('signal', sx, demAt(w, sx, sz) + SIDEWALK, sz, sig.rot);
         }
       }
     }
@@ -692,12 +692,12 @@ export function buildChunkProps(
               placedCorner = true;
               break;
             }
-            if (!isMaskClear(road, x0, z0, px, pz, 1.90)) continue;
+            if (!isMaskClear(road, x0, z0, px, pz, 1.15)) continue;
             const armRot = orientLampOnSidewalk(net, w, col, road, x0, z0, px, pz);
             if (armRot === null) continue;
             placedLamps.push(px, pz);
             placedPoles.push(px, pz);
-            emitProp('lamp', px, demAt(w, px, pz) + 0.15, pz, armRot);
+            emitProp('lamp', px, demAt(w, px, pz) + SIDEWALK, pz, armRot);
             placedCorner = true;
             break;
           }
@@ -736,7 +736,7 @@ export function buildChunkProps(
       if (armRot === null) continue;
       placedPoles.push(lx, lz);
       placedLamps.push(lx, lz);
-      emitProp('lamp', lx, demAt(w, lx, lz) + 0.15, lz, armRot);
+      emitProp('lamp', lx, demAt(w, lx, lz) + SIDEWALK, lz, armRot);
       continue;
     }
 
@@ -745,7 +745,7 @@ export function buildChunkProps(
     const spot = findSidewalkSpot(net, w, col, road, x0, z0, seedX, seedZ, anx, anz, minPad, 0.5, propH, placedPoles, 1.2);
     if (!spot) continue;
     const [x, z] = spot;
-    const y = demAt(w, x, z) + 0.15;
+    const y = demAt(w, x, z) + SIDEWALK;
     const rd = roadDir(net, w, x, z, false);
     const along = rd ? Math.atan2(-rd.dz, rd.dx) : hash2(i, 3) * 6.28;
 
@@ -799,7 +799,7 @@ export function buildChunkProps(
     if (armRot === null) continue;
     placedPoles.push(lx, lz);
     placedLamps.push(lx, lz);
-    emitProp('lamp', lx, demAt(w, lx, lz) + 0.15, lz, armRot);
+    emitProp('lamp', lx, demAt(w, lx, lz) + SIDEWALK, lz, armRot);
   }
 
   // 4. Street-name signs & curved 3-bollard groups cleanly on outer sidewalk corners
@@ -831,7 +831,7 @@ export function buildChunkProps(
       if (signSpot) {
         const [px, pz] = signSpot;
         placedPoles.push(px, pz);
-        emitProp('sign', px, demAt(w, px, pz) + 0.15, pz, Math.atan2(-dz, dx) + 0.8);
+        emitProp('sign', px, demAt(w, px, pz) + SIDEWALK, pz, Math.atan2(-dz, dx) + 0.8);
       }
 
       if (hash2(jk % 777, f) < 0.4) {
@@ -844,7 +844,7 @@ export function buildChunkProps(
           if (!bSpot) continue;
           const [bx, bz] = bSpot;
           placedPoles.push(bx, bz);
-          emitProp('bollard', bx, demAt(w, bx, bz) + 0.15, pzSafe(bz), 0);
+          emitProp('bollard', bx, demAt(w, bx, bz) + SIDEWALK, pzSafe(bz), 0);
         }
       }
     }
@@ -943,7 +943,7 @@ export function buildTreeMeshes(
         x = spot[0]; z = spot[1];
       }
       placedTrees.push(x, z);
-      const y = demAt(w, x, z) + 0.15;
+      const y = demAt(w, x, z) + SIDEWALK;
       const h = hash2(i, 5);
       const th = 2.0 + Math.min(40, dbh) * 0.075 + h * 0.8;
       const cr = 1.5 + Math.min(40, dbh) * 0.1 + h * 0.6;
@@ -973,7 +973,7 @@ export function buildTreeMeshes(
       for (let hI = 1; hI < p.rings.length && !inHole; hI++) if (pointInRing(x, z, p.rings[hI])) inHole = true;
       if (inHole) continue;
       if (inInlandLake(w, x, z) || nearRoad(net, w, x, z, 2.6) || !isSidewalkClear(net, w, col, road, x0, z0, x, z, 2.6, 0.8, 7.0, true)) continue;
-      const y = demAt(w, x, z) + 0.15;
+      const y = demAt(w, x, z) + SIDEWALK;
       const th = 2.5 + r1 * 3, cr = (near ? 2.6 : 5.6) + r2 * (near ? 3.2 : 4);
       if (near) {
         mat4(x, y, z, 0, 1.4, th, 1.4, tM);
