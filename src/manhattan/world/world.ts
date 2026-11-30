@@ -1,11 +1,11 @@
 import * as THREE from 'three';
 import { WorldData, demAt, landAt } from './data';
-import { RoadNet, CHUNK, WX0, WZ0, CNX, CNZ, chunkKey, chunkCoord, buildRoadChunk, RoadChunkOut } from './roads';
+import { RoadNet, CHUNK, WX0, WZ0, CNX, CNZ, chunkKey, chunkCoord, buildRoadChunk, RoadChunkOut, SIDEWALK } from './roads';
 import { buildTerrain, buildSubgrade, buildOceanGeometry, makeRoadMaskTexture, buildWaterAndPiers } from './terrain';
 import { BldgBuf } from './buf';
 import { buildNear, buildFar, newProps, pickStyle, Override } from './buildings';
 import { PropKit, PropIndex, PropCollider, buildChunkProps, buildTreeMeshes } from './props';
-import { makeBuildingMaterial, makeAsphaltMaterial, makeMarkingMaterial, makeTerrainMaterial, makeVertexColorMaterial, makeWaterMaterial } from './materials';
+import { makeBuildingMaterial, makeAsphaltMaterial, makeMarkingMaterial, makeTerrainMaterial, makeCurbMaterial, makeVertexColorMaterial, makeWaterMaterial } from './materials';
 import { Collision } from './collision';
 import { resolveLandmarks, buildLandmarkMeshes, buildBridgeStructures, LandmarkInfo } from './landmarks';
 
@@ -36,7 +36,7 @@ export class World {
   private lastScanX = 1e9;
   private lastScanZ = 1e9;
   private scanFrame = 0;
-  mats: { bld: THREE.Material; asphalt: THREE.Material; mark: THREE.Material; curb: THREE.Material; struct: THREE.Material; water: THREE.ShaderMaterial; pier: THREE.Material };
+  mats: { bld: THREE.Material; asphalt: THREE.Material; mark: THREE.Material; curb: THREE.Material; subgrade: THREE.Material; struct: THREE.Material; water: THREE.ShaderMaterial; pier: THREE.Material };
   stats = { near: 0, far: 0, queue: 0, tris: 0 };
   water: THREE.Mesh;
   staticGroup = new THREE.Group();
@@ -70,11 +70,12 @@ export class World {
       if (has) this.chunks.set(key, { cx, cz, key, mx: WX0 + cx * CHUNK + CHUNK / 2, mz: WZ0 + cz * CHUNK + CHUNK / 2 });
     }
     const bm = makeBuildingMaterial();
-    const curb = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+    const curb = makeCurbMaterial();
+    const subgrade = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 2 });
     const struct = makeVertexColorMaterial({ roughness: 0.8, metalness: 0.1, emissiveNight: true }); struct.side = THREE.DoubleSide;
     const asphalt = makeAsphaltMaterial(); asphalt.side = THREE.DoubleSide;
     const pier = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, side: THREE.DoubleSide });
-    this.mats = { bld: bm, asphalt, mark: makeMarkingMaterial(), curb, struct, water: makeWaterMaterial(), pier };
+    this.mats = { bld: bm, asphalt, mark: makeMarkingMaterial(), curb, subgrade, struct, water: makeWaterMaterial(), pier };
     this.water = new THREE.Mesh(buildOceanGeometry(w), makeWaterMaterial({ ocean: true }));
     this.water.position.y = -0.35; this.water.frustumCulled = false; this.water.renderOrder = 2;
     this.water.matrixAutoUpdate = false; this.water.updateMatrix();
@@ -90,7 +91,7 @@ export class World {
 
   private *buildFarChunk(c: Chunk): Generator<void, void, void> {
     const g = new THREE.Group();
-    this.mesh(buildSubgrade(this.w, this.net, c.cx, c.cz), this.mats.curb, g, false, false);
+    this.mesh(buildSubgrade(this.w, this.net, c.cx, c.cz), this.mats.subgrade, g, false, false);
     const road: RoadChunkOut = yield* buildRoadChunk(this.net, c.cx, c.cz, false);
     this.mesh(road.road.toGeometry(), this.mats.asphalt, g, false, false);
     this.mesh(road.struct.toGeometry(true), this.mats.struct, g, false, false);
@@ -115,7 +116,7 @@ export class World {
 
   private *buildNearChunk(c: Chunk): Generator<void, void, void> {
     const g = new THREE.Group();
-    this.mesh(buildSubgrade(this.w, this.net, c.cx, c.cz), this.mats.curb, g, false, false);
+    this.mesh(buildSubgrade(this.w, this.net, c.cx, c.cz), this.mats.subgrade, g, false, false);
     const road: RoadChunkOut = yield* buildRoadChunk(this.net, c.cx, c.cz, true);
     this.mesh(road.road.toGeometry(), this.mats.asphalt, g, false, true);
     this.mesh(road.marks.toGeometry(), this.mats.mark, g, false, true);
@@ -240,7 +241,7 @@ export class World {
   pendingNear(): number { let n = 0; for (const t of this.tasks) if (t.kind === 'near') n++; return n; }
 
   groundHeight(x: number, z: number, py: number, above = 2.2) { return this.net.surface(x, z, py, above); }
-  terrainY(x: number, z: number) { return demAt(this.w, x, z) + 0.15; }
+  terrainY(x: number, z: number) { return demAt(this.w, x, z) + SIDEWALK; }
   styleOf(i: number) { return pickStyle(this.w, i, this.overrides.get(i)); }
 
   queryObstaclesNear(

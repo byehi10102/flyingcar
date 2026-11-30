@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { WorldData, hash2, demAt } from './data';
 import { BldgBuf } from './buf';
 import { hoodAt, HoodKind } from './hoods';
+import { SIDEWALK } from './roads';
 
 export interface Override { col?: [number, number, number]; type?: number; fh?: number; bw?: number; store?: boolean; h?: number; hidden?: boolean; roof?: [number, number, number]; noProps?: boolean }
 
@@ -147,7 +148,7 @@ export function baseElevation(w: WorldData, ring: ArrayLike<number>, n: number):
   let m = 1e9, cx = 0, cz = 0;
   for (let k = 0; k < n; k++) { const x = ring[k * 2], z = ring[k * 2 + 1]; cx += x; cz += z; m = Math.min(m, demAt(w, x, z)); }
   m = Math.min(m, demAt(w, cx / n, cz / n));
-  return m + 0.15 - 0.1;
+  return m + SIDEWALK - 0.12;
 }
 
 function addWalls(B: BldgBuf, ring: ArrayLike<number>, n: number, yb: number, yt: number, base: number, st: Style, sty4: number[], col: number[], alpha: number) {

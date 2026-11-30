@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { WorldData, WaterBody, demAt, landAt, pointInRing } from './data';
-import { RoadNet, CHUNK, WX0, WZ0, chunkKey, MASK_RES, maskTri } from './roads';
+import { RoadNet, CHUNK, WX0, WZ0, chunkKey, MASK_RES, maskTri, SIDEWALK } from './roads';
 import { GBuf } from './buf';
 import { triangulate } from './buildings';
 
@@ -88,7 +88,7 @@ function getNaturalParkLakes(w: WorldData): NaturalLake[] {
 
 export function buildTerrain(w: WorldData, net: RoadNet, cx: number, cz: number, near: boolean): { geo: THREE.BufferGeometry | null; ctrl: THREE.CanvasTexture } {
   const x0 = WX0 + cx * CHUNK, z0 = WZ0 + cz * CHUNK;
-  const step = near ? 8 : 16, N = CHUNK / step;
+  const step = near ? 4 : 16, N = CHUNK / step;
   const drop = near ? 0 : -0.22;
   const gridVerts = (N + 1) * (N + 1);
   const skirtVerts = 4 * (N + 1);
@@ -103,7 +103,7 @@ export function buildTerrain(w: WorldData, net: RoadNet, cx: number, cz: number,
     land[o] = L ? 1 : 0;
     if (L) any = true;
     pos[o * 3] = x; pos[o * 3 + 2] = z;
-    pos[o * 3 + 1] = L ? h + 0.15 + drop : -4.0;
+    pos[o * 3 + 1] = L ? h + SIDEWALK + drop : -4.0;
     const hx = demAt(w, x + 4, z) - demAt(w, x - 4, z), hz = demAt(w, x, z + 4) - demAt(w, x, z - 4);
     const nl = Math.hypot(hx / 8, 1, hz / 8);
     nrm[o * 3] = -hx / 8 / nl; nrm[o * 3 + 1] = 1 / nl; nrm[o * 3 + 2] = -hz / 8 / nl;

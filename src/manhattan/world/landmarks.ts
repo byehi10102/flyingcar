@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { WorldData, lonLatToXZ, demAt, signedCoast, landAt } from './data';
 import { GBuf, BldgBuf } from './buf';
 import { Override, baseElevation, pointInPoly } from './buildings';
-import { RoadNet, BIG, smooth } from './roads';
+import { RoadNet, BIG, smooth, SIDEWALK } from './roads';
 import { Collision } from './collision';
 import { makeBuildingMaterial, makeVertexColorMaterial } from './materials';
 
@@ -304,7 +304,7 @@ export function buildLandmarkMeshes(w: WorldData, net: RoadNet, resolved: Return
         break;
       }
       case 'arch': {
-        const y0 = demAt(w, cx, cz) + 0.15, a = 0.0;
+        const y0 = demAt(w, cx, cz) + SIDEWALK, a = 0.0;
         gS.box(cx - 5.6, y0, cz, 5.4, 22, 9, a, MARBLE); gS.box(cx + 5.6, y0, cz, 5.4, 22, 9, a, MARBLE);
         gS.box(cx, y0 + 15, cz, 6, 7, 9, a, MARBLE); gS.box(cx, y0 + 22, cz, 17.5, 2.6, 9.8, a, MARBLE);
         gS.box(cx, y0 + 12.5, cz, 6, 2.6, 8, a, MARBLE);

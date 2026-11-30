@@ -385,6 +385,58 @@ export function makeWaterMaterial(opts: { ocean?: boolean } = {}): THREE.ShaderM
   });
 }
 
+/**
+ * Precision 3D sidewalk border & granite curb material.
+ * Horizontal sidewalk border slabs (`vNY > 0.72` and `diffuseColor.b < 0.55`) run the EXACT SAME
+ * world-space NYC concrete flagstone shader as `makeTerrainMaterial`, so the razor-straight 1.60m
+ * geometric sidewalk prism blends seamlessly into the interior city block with zero seam or squiggles.
+ */
+export function makeCurbMaterial(): THREE.MeshStandardMaterial {
+  const m = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.93,
+    metalness: 0.0,
+    side: THREE.DoubleSide,
+  });
+  m.userData.isSidewalkCurb = true;
+  m.customProgramCacheKey = () => 'sidewalk-curb-v1';
+  m.onBeforeCompile = (sh) => {
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vWPos; varying float vNY;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWPos=(modelMatrix*vec4(position,1.0)).xyz; vNY=normal.y;');
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', `#include <common>\nvarying vec3 vWPos; varying float vNY;\n${NOISE_GLSL}`)
+      .replace('#include <color_fragment>', `#include <color_fragment>
+        {
+          float dist = length(vViewPosition);
+          float fade = 1.0 - smoothstep(50.0, 260.0, dist);
+          vec2 p = vWPos.xz;
+          if (vNY > 0.72 && diffuseColor.b < 0.58) {
+            float c = 0.50, s = 0.866; vec2 q = vec2(c*p.x - s*p.y, s*p.x + c*p.y);
+            vec2 sc = floor(q/1.55);
+            float slabTone = 0.86 + 0.2*h21(sc) + 0.1*vnoise(p*0.25);
+            vec3 concrete = vec3(0.50,0.49,0.47)*slabTone;
+            if (fade > 0.005) {
+              vec2 sf = fract(q/1.55);
+              float joint = (1.0 - step(0.012, sf.x*1.55)) + (1.0 - step(0.012, sf.y*1.55));
+              concrete *= (1.0 - 0.28*min(joint,1.0)*fade);
+              concrete *= 0.96 + 0.1*vnoise(p*7.0)*fade;
+              concrete *= 1.0 - 0.18*step(0.93, vnoise(p*3.7))*fade;
+            }
+            // Subtle crisp NYC granite curb-lip highlight right along the inner curb edge (encoded in diffuseColor.g > 0.52)
+            float lip = clamp((diffuseColor.g - 0.50) * 6.0, 0.0, 1.0);
+            concrete = mix(concrete, vec3(0.53, 0.52, 0.50) * (0.94 + 0.10*vnoise(p*3.2)), lip * 0.65 * fade);
+            diffuseColor.rgb = concrete;
+          } else {
+            // Clean architectural NYC granite vertical curb riser / highway Jersey barrier
+            float gr = 0.92 + 0.16 * vnoise(p * 2.8) * fade;
+            diffuseColor.rgb *= gr;
+          }
+        }`);
+  };
+  return m;
+}
+
 /** simple lit vertex-colour material for structures, props etc. */
 export function makeVertexColorMaterial(opts: { roughness?: number; metalness?: number; emissiveNight?: boolean } = {}): THREE.MeshStandardMaterial {
   const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: opts.roughness ?? 0.7, metalness: opts.metalness ?? 0.1 });
