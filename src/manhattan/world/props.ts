@@ -11,6 +11,41 @@ type C3 = [number, number, number];
 const LAMP_ARM_TIP = 1.45;
 const SIGNAL_ARM_LEN = 4.55;
 
+export type PropColliderKind =
+  | 'lamp'
+  | 'signal'
+  | 'tree'
+  | 'busstop'
+  | 'sign'
+  | 'hydrant'
+  | 'bollard'
+  | 'bench'
+  | 'rack'
+  | 'basket'
+  | 'meter';
+
+export interface PropCollider {
+  kind: PropColliderKind;
+  x: number;
+  y: number;
+  z: number;
+  rot: number;
+  radius: number;
+  height: number;
+  /** Optional oriented box half-extents (local X along cos(rot),-sin(rot); local Z along sin(rot),cos(rot)) */
+  hx?: number;
+  hz?: number;
+  broken: boolean;
+  /** Linked sibling collider (e.g. bus-stop pole + shelter) so breaking one marks both broken */
+  peer?: PropCollider;
+  mesh: THREE.InstancedMesh | null;
+  instanceId: number;
+  origMatrix?: Float32Array;
+  mesh2?: THREE.InstancedMesh | null;
+  instanceId2?: number;
+  origMatrix2?: Float32Array;
+}
+
 export class PropIndex {
   trees = new Map<number, number[]>();
   furn = new Map<number, number[]>();
@@ -117,18 +152,19 @@ export class PropKit {
     mesh.instanceMatrix.needsUpdate = true;
     if (colors) { mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(colors), 3); }
     mesh.castShadow = shadow; mesh.receiveShadow = false;
+    mesh.matrixAutoUpdate = false;
     mesh.computeBoundingSphere();
     return mesh;
   }
 
   roofMeshes(P: RoofProps): THREE.Object3D[] {
     const out: THREE.Object3D[] = [];
-    const run = (list: number[], geo: THREE.BufferGeometry, tint: C3) => {
+    const run = (list: number[], geo: THREE.BufferGeometry, tint: C3, shadow = false) => {
       const m: number[] = [], c: number[] = [];
       for (let i = 0; i < list.length; i += 8) { mat4(list[i], list[i + 1], list[i + 2], list[i + 6], list[i + 3], list[i + 4], list[i + 5], m); const s = list[i + 7]; c.push(tint[0] * s, tint[1] * s, tint[2] * s); }
-      const mesh = this.inst(geo, this.matProp, m, c); if (mesh) out.push(mesh);
+      const mesh = this.inst(geo, this.matProp, m, c, shadow); if (mesh) out.push(mesh);
     };
-    run(P.box, this.g.box, [1, 1, 1]); run(P.tank, this.g.tank, [1.5, 1.5, 1.5]); run(P.mast, this.g.mast, [1.2, 1.2, 1.2]); run(P.dish, this.g.dish, [1, 1, 1]);
+    run(P.box, this.g.box, [1, 1, 1], false); run(P.tank, this.g.tank, [1.5, 1.5, 1.5], true); run(P.mast, this.g.mast, [1.2, 1.2, 1.2], false); run(P.dish, this.g.dish, [1, 1, 1], false);
     return out;
   }
 }
@@ -545,11 +581,19 @@ const RACK_SAMPLES: [number, number][] = [[-0.65, 0.25], [0.65, 0.25]];
 export function buildChunkProps(
   kit: PropKit, w: WorldData, net: RoadNet, idx: PropIndex,
   cx: number, cz: number, road: RoadChunkOut, col?: Collision | null,
+  collidersOut?: PropCollider[],
 ): THREE.Object3D[] {
   const out: THREE.Object3D[] = [];
   const key = chunkKey(cx, cz);
   const x0 = WX0 + cx * CHUNK, z0 = WZ0 + cz * CHUNK;
   const lists: Record<string, number[]> = { lamp: [], signal: [], hydrant: [], bench: [], rack: [], basket: [], busstop: [], meter: [], sign: [], manhole: [], bollard: [] };
+  const rawCols: Record<string, Array<{ x: number; y: number; z: number; rot: number }>> = {
+    lamp: [], signal: [], hydrant: [], bench: [], rack: [], basket: [], busstop: [], meter: [], sign: [], bollard: [],
+  };
+  const emitProp = (name: string, x: number, y: number, z: number, rot: number) => {
+    mat4(x, y, z, rot, 1, 1, 1, lists[name]);
+    if (collidersOut && rawCols[name]) rawCols[name].push({ x, y, z, rot });
+  };
   const placedPoles: number[] = [];
   const placedSignals: number[] = [];
   const placedLamps: number[] = [];
@@ -562,6 +606,7 @@ export function buildChunkProps(
   //    For every surface street intersection (including junctions just across chunk borders
   //    whose far-right sidewalk corner falls inside this chunk), place one mast-arm signal
   //    per street side on the OPPOSITE side and RIGHT-HAND sidewalk corner.
+  const surfaceJunctions: Array<{ J: Junction; vehEnds: JEnd[] }> = [];
   for (let ja = -1; ja <= 1; ja++) {
     for (let jb = -1; jb <= 1; jb++) {
       for (const jk of net.junctionsByChunk.get(chunkKey(cx + ja, cz + jb)) || []) {
@@ -584,6 +629,7 @@ export function buildChunkProps(
           }
         }
         if (!hasCross) continue;
+        surfaceJunctions.push({ J, vehEnds });
 
         for (const A of vehEnds) {
           const sig = placeApproachSignal(net, w, col, J, A, vehEnds);
@@ -611,7 +657,50 @@ export function buildChunkProps(
           }
           placedSignals.push(sx, sz);
           placedPoles.push(sx, sz);
-          mat4(sx, demAt(w, sx, sz) + 0.15, sz, sig.rot, 1, 1, 1, lists.signal);
+          emitProp('signal', sx, demAt(w, sx, sz) + 0.15, sz, sig.rot);
+        }
+      }
+    }
+  }
+
+  // 1b. Systematic right-corner sidewalk streetlights at every intersection:
+  //     For every approaching street arm A of each surface intersection J, guarantee a
+  //     streetlight (`lamp`) on the right-hand corner sidewalk (both approaching near-right
+  //     corner and departing far-right corner), clear of roadways, crosswalks, and signals.
+  for (const { J, vehEnds } of surfaceJunctions) {
+    for (const A of vehEnds) {
+      // Near-right sidewalk for driver approaching J on arm A: along (A.dx, A.dz), right = (A.dz, -A.dx)
+      // Far-right sidewalk leaving J on arm A: along (A.dx, A.dz), right = (-A.dz, A.dx)
+      for (const sideSign of [1, -1]) {
+        const rx = sideSign > 0 ? A.dz : -A.dz;
+        const rz = sideSign > 0 ? -A.dx : A.dx;
+        const trim = sideSign > 0 ? A.trimNeg : A.trimPos;
+        const baseAlong = Math.max(J.radius + 1.8, Math.min(trim + 2.2, J.radius + 9.2));
+        let placedCorner = false;
+        for (const df of [0, 1.8, 3.4, 5.2, -0.9, 7.0]) {
+          if (placedCorner) break;
+          const along = baseAlong + df;
+          for (const dr of [2.35, 2.85, 3.40, 4.00]) {
+            const px = J.x + A.dx * along + rx * (A.half + dr);
+            const pz = J.z + A.dz * along + rz * (A.half + dr);
+            if (tooCloseToPlaced(placedLamps, px, pz, 8.2)) { placedCorner = true; break; }
+            if (tooCloseToPlaced(placedSignals, px, pz, 2.4)) continue;
+            if (!isSidewalkClear(net, w, col, null, 0, 0, px, pz, 2.30, 0.5, 8.4, true, true)) continue;
+            const [lcx, lcz] = chunkCoord(px, pz);
+            if (lcx !== cx || lcz !== cz) {
+              placedLamps.push(px, pz);
+              placedCorner = true;
+              break;
+            }
+            if (!isMaskClear(road, x0, z0, px, pz, 1.90)) continue;
+            const armRot = orientLampOnSidewalk(net, w, col, road, x0, z0, px, pz);
+            if (armRot === null) continue;
+            placedLamps.push(px, pz);
+            placedPoles.push(px, pz);
+            emitProp('lamp', px, demAt(w, px, pz) + 0.15, pz, armRot);
+            placedCorner = true;
+            break;
+          }
         }
       }
     }
@@ -640,14 +729,14 @@ export function buildChunkProps(
     }
 
     if (k === 6) {
-      const spot = findSidewalkSpot(net, w, col, road, x0, z0, seedX, seedZ, anx, anz, 2.45, 0.5, 8.4, placedPoles, 2.8, placedLamps, 11.5, placedSignals, 9.0);
+      const spot = findSidewalkSpot(net, w, col, road, x0, z0, seedX, seedZ, anx, anz, 2.45, 0.5, 8.4, placedPoles, 2.6, placedLamps, 11.0, placedSignals, 2.6);
       if (!spot) continue;
       const [lx, lz] = spot;
       const armRot = orientLampOnSidewalk(net, w, col, road, x0, z0, lx, lz);
       if (armRot === null) continue;
       placedPoles.push(lx, lz);
       placedLamps.push(lx, lz);
-      mat4(lx, demAt(w, lx, lz) + 0.15, lz, armRot, 1, 1, 1, lists.lamp);
+      emitProp('lamp', lx, demAt(w, lx, lz) + 0.15, lz, armRot);
       continue;
     }
 
@@ -663,7 +752,7 @@ export function buildChunkProps(
     switch (k) {
       case 1:
         placedPoles.push(x, z);
-        mat4(x, y, z, along, 1, 1, 1, lists.hydrant);
+        emitProp('hydrant', x, y, z, along);
         break;
       case 2: {
         let chosen: number | null = null;
@@ -672,29 +761,29 @@ export function buildChunkProps(
         }
         if (chosen !== null) {
           placedPoles.push(x, z);
-          mat4(x, y, z, chosen, 1, 1, 1, lists.busstop);
+          emitProp('busstop', x, y, z, chosen);
         }
         break;
       }
       case 3:
         if (wideFixtureClear(net, w, col, road, x0, z0, x, z, along, BENCH_SAMPLES, 1.0, 1.2)) {
           placedPoles.push(x, z);
-          mat4(x, y, z, along, 1, 1, 1, lists.bench);
+          emitProp('bench', x, y, z, along);
         }
         break;
       case 4:
         if (wideFixtureClear(net, w, col, road, x0, z0, x, z, along, RACK_SAMPLES, 1.0, 1.2)) {
           placedPoles.push(x, z);
-          mat4(x, y, z, along, 1, 1, 1, lists.rack);
+          emitProp('rack', x, y, z, along);
         }
         break;
       case 5:
         placedPoles.push(x, z);
-        mat4(x, y, z, 0, 1, 1, 1, lists.basket);
+        emitProp('basket', x, y, z, 0);
         break;
       case 7:
         placedPoles.push(x, z);
-        mat4(x, y, z, along, 1, 1, 1, lists.meter);
+        emitProp('meter', x, y, z, along);
         break;
     }
   }
@@ -703,14 +792,14 @@ export function buildChunkProps(
   for (let i = 0; i < road.lamps.length; i += 4) {
     const lx0 = road.lamps[i], lz0 = road.lamps[i + 2];
     const rd = roadDir(net, w, lx0, lz0, false);
-    const spot = findSidewalkSpot(net, w, col, road, x0, z0, lx0, lz0, rd ? rd.nx : 0, rd ? rd.nz : 0, 2.45, 0.5, 8.4, placedPoles, 2.8, placedLamps, 11.5, placedSignals, 9.0);
+    const spot = findSidewalkSpot(net, w, col, road, x0, z0, lx0, lz0, rd ? rd.nx : 0, rd ? rd.nz : 0, 2.45, 0.5, 8.4, placedPoles, 2.6, placedLamps, 11.0, placedSignals, 2.6);
     if (!spot) continue;
     const [lx, lz] = spot;
     const armRot = orientLampOnSidewalk(net, w, col, road, x0, z0, lx, lz);
     if (armRot === null) continue;
     placedPoles.push(lx, lz);
     placedLamps.push(lx, lz);
-    mat4(lx, demAt(w, lx, lz) + 0.15, lz, armRot, 1, 1, 1, lists.lamp);
+    emitProp('lamp', lx, demAt(w, lx, lz) + 0.15, lz, armRot);
   }
 
   // 4. Street-name signs & curved 3-bollard groups cleanly on outer sidewalk corners
@@ -742,7 +831,7 @@ export function buildChunkProps(
       if (signSpot) {
         const [px, pz] = signSpot;
         placedPoles.push(px, pz);
-        mat4(px, demAt(w, px, pz) + 0.15, pz, Math.atan2(-dz, dx) + 0.8, 1, 1, 1, lists.sign);
+        emitProp('sign', px, demAt(w, px, pz) + 0.15, pz, Math.atan2(-dz, dx) + 0.8);
       }
 
       if (hash2(jk % 777, f) < 0.4) {
@@ -755,15 +844,77 @@ export function buildChunkProps(
           if (!bSpot) continue;
           const [bx, bz] = bSpot;
           placedPoles.push(bx, bz);
-          mat4(bx, demAt(w, bx, bz) + 0.15, bz, 0, 1, 1, 1, lists.bollard);
+          emitProp('bollard', bx, demAt(w, bx, bz) + 0.15, pzSafe(bz), 0);
         }
       }
     }
   }
 
+  function pzSafe(v: number) { return v; }
+
   for (const [name, m] of Object.entries(lists)) {
     const mesh = kit.inst(kit.g[name], kit.matProp, m, undefined, name !== 'manhole');
-    if (mesh) { mesh.castShadow = name === 'lamp' || name === 'signal' || name === 'busstop'; out.push(mesh); }
+    if (mesh) {
+      mesh.castShadow = name === 'lamp' || name === 'signal' || name === 'busstop';
+      out.push(mesh);
+      if (collidersOut && rawCols[name]) {
+        const entries = rawCols[name];
+        const arr = mesh.instanceMatrix.array as Float32Array;
+        for (let idxI = 0; idxI < entries.length; idxI++) {
+          const p = entries[idxI];
+          const orig = arr.slice(idxI * 16, idxI * 16 + 16);
+          if (name === 'busstop') {
+            const c = Math.cos(p.rot), s = Math.sin(p.rot);
+            const sx = p.x + 3.8 * c + 0.2 * s;
+            const sz = p.z - 3.8 * s + 0.2 * c;
+            const poleCol: PropCollider = {
+              kind: 'busstop', x: p.x, y: p.y, z: p.z, rot: p.rot,
+              radius: 0.28, height: 3.0, broken: false, mesh, instanceId: idxI, origMatrix: orig,
+            };
+            const shelterCol: PropCollider = {
+              kind: 'busstop', x: sx, y: p.y, z: sz, rot: p.rot,
+              radius: 1.75, hx: 1.62, hz: 0.92, height: 2.75, broken: false,
+              mesh, instanceId: idxI, origMatrix: orig, peer: poleCol,
+            };
+            poleCol.peer = shelterCol;
+            collidersOut.push(poleCol, shelterCol);
+          } else if (name === 'bench') {
+            collidersOut.push({
+              kind: 'bench', x: p.x, y: p.y, z: p.z, rot: p.rot,
+              radius: 0.9, hx: 0.88, hz: 0.32, height: 0.95, broken: false,
+              mesh, instanceId: idxI, origMatrix: orig,
+            });
+          } else if (name === 'rack') {
+            const c = Math.cos(p.rot), s = Math.sin(p.rot);
+            collidersOut.push({
+              kind: 'rack', x: p.x + 0.25 * s, y: p.y, z: p.z + 0.25 * c, rot: p.rot,
+              radius: 0.72, hx: 0.68, hz: 0.32, height: 0.9, broken: false,
+              mesh, instanceId: idxI, origMatrix: orig,
+            });
+          } else {
+            const rad =
+              name === 'signal' ? 0.34 :
+              name === 'lamp' ? 0.30 :
+              name === 'basket' ? 0.36 :
+              name === 'hydrant' ? 0.28 :
+              name === 'bollard' ? 0.24 :
+              name === 'sign' ? 0.22 : 0.20;
+            const hgt =
+              name === 'lamp' ? 8.2 :
+              name === 'signal' ? 6.0 :
+              name === 'sign' ? 3.2 :
+              name === 'meter' ? 1.35 :
+              name === 'basket' ? 1.05 : 0.95;
+            collidersOut.push({
+              kind: name as PropColliderKind,
+              x: p.x, y: p.y, z: p.z, rot: p.rot,
+              radius: rad, height: hgt, broken: false,
+              mesh, instanceId: idxI, origMatrix: orig,
+            });
+          }
+        }
+      }
+    }
   }
   return out;
 }
@@ -771,11 +922,13 @@ export function buildChunkProps(
 export function buildTreeMeshes(
   kit: PropKit, w: WorldData, net: RoadNet, idx: PropIndex,
   cx: number, cz: number, near: boolean, col?: Collision | null, road: RoadChunkOut | null = null,
+  collidersOut?: PropCollider[],
 ): THREE.Object3D[] {
   const out: THREE.Object3D[] = [];
   const key = chunkKey(cx, cz);
   const x0 = WX0 + cx * CHUNK, z0 = WZ0 + cz * CHUNK;
   const cM: number[] = [], cC: number[] = [], tM: number[] = [];
+  const treeSites: Array<{ x: number; y: number; z: number; r: number; h: number }> = [];
   if (near) {
     const placedTrees: number[] = [];
     for (const i of idx.trees.get(key) || []) {
@@ -796,6 +949,7 @@ export function buildTreeMeshes(
       const cr = 1.5 + Math.min(40, dbh) * 0.1 + h * 0.6;
       mat4(x, y, z, 0, 1, th, 1, tM);
       mat4(x, y + th + cr * 0.45, z, h * 6.28, cr, cr * (0.85 + h * 0.3), cr, cM);
+      treeSites.push({ x, y, z, r: 0.32 + Math.min(40, dbh) * 0.004, h: th + cr });
       const base = LEAF[(sp * 3 + 1) % LEAF.length], v = 0.85 + hash2(i, 9) * 0.3;
       cC.push(base[0] * v, base[1] * v, base[2] * v);
     }
@@ -821,7 +975,10 @@ export function buildTreeMeshes(
       if (inInlandLake(w, x, z) || nearRoad(net, w, x, z, 2.6) || !isSidewalkClear(net, w, col, road, x0, z0, x, z, 2.6, 0.8, 7.0, true)) continue;
       const y = demAt(w, x, z) + 0.15;
       const th = 2.5 + r1 * 3, cr = (near ? 2.6 : 5.6) + r2 * (near ? 3.2 : 4);
-      if (near) mat4(x, y, z, 0, 1.4, th, 1.4, tM);
+      if (near) {
+        mat4(x, y, z, 0, 1.4, th, 1.4, tM);
+        treeSites.push({ x, y, z, r: 0.44, h: th + cr });
+      }
       mat4(x, y + th + cr * 0.4, z, r3 * 6.28, cr, cr * (0.8 + r1 * 0.4), cr, cM);
       const base = LEAF[Math.floor(r2 * 6.99) % LEAF.length], v = 0.7 + r1 * 0.45;
       cC.push(base[0] * v, base[1] * v, base[2] * v);
@@ -831,5 +988,18 @@ export function buildTreeMeshes(
   if (canopy) out.push(canopy);
   const trunks = kit.inst(kit.g.trunk, kit.matTrunk, tM, undefined, near);
   if (trunks) out.push(trunks);
+  if (near && collidersOut && trunks) {
+    const tArr = trunks.instanceMatrix.array as Float32Array;
+    const cArr = canopy ? (canopy.instanceMatrix.array as Float32Array) : null;
+    for (let ti = 0; ti < treeSites.length; ti++) {
+      const ts = treeSites[ti];
+      collidersOut.push({
+        kind: 'tree', x: ts.x, y: ts.y, z: ts.z, rot: 0,
+        radius: ts.r, height: ts.h, broken: false,
+        mesh: trunks, instanceId: ti, origMatrix: tArr.slice(ti * 16, ti * 16 + 16),
+        mesh2: canopy, instanceId2: ti, origMatrix2: cArr ? cArr.slice(ti * 16, ti * 16 + 16) : undefined,
+      });
+    }
+  }
   return out;
 }

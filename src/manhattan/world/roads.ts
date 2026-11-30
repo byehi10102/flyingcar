@@ -236,6 +236,7 @@ export class RoadNet {
   bridgeBig: Int8Array;  // index into BIG or -1
   junctions = new Map<number, Junction>();
   junctionsByChunk = new Map<number, number[]>();
+  twoWayNode = new Map<number, [number, number, number, number, number, number]>();
   segsByChunk = new Map<number, number[]>(); // packed way*65536+i
   qGrid = new Map<number, number[]>();
   carved: Uint8Array;    // 1 if way is carved into terrain (at-grade vehicle road or tunnel)
@@ -397,6 +398,20 @@ export class RoadNet {
       }
     }
     acc.forEach((list, key) => {
+      if (list.length === 4) {
+        const r0 = Math.floor(list[0] / 65536), k0 = list[0] % 65536, d0 = list[1];
+        const r1 = Math.floor(list[2] / 65536), k1 = list[2] % 65536, d1 = list[3];
+        if (r0 !== r1 && this.carved[r0] && this.carved[r1] && Math.abs(this.half[r0] - this.half[r1]) < 0.35) {
+          const x = pts[(w.rStart[r0] + k0) * 2], z = pts[(w.rStart[r0] + k0) * 2 + 1];
+          const nx0 = pts[(w.rStart[r0] + k0 + d0) * 2] - x, nz0 = pts[(w.rStart[r0] + k0 + d0) * 2 + 1] - z;
+          const nx1 = pts[(w.rStart[r1] + k1 + d1) * 2] - x, nz1 = pts[(w.rStart[r1] + k1 + d1) * 2 + 1] - z;
+          const L0 = Math.hypot(nx0, nz0), L1 = Math.hypot(nx1, nz1);
+          if (L0 > 0.05 && L1 > 0.05 && (nx0 * nx1 + nz0 * nz1) / (L0 * L1) < -0.7) {
+            this.twoWayNode.set(key, [r0, nx0 / L0, nz0 / L0, r1, nx1 / L1, nz1 / L1]);
+          }
+        }
+        return;
+      }
       if (list.length < 6) return; // < 3 ends
       const first = list[0];
       const r0 = Math.floor(first / 65536), k0 = first % 65536;
@@ -510,11 +525,26 @@ export class RoadNet {
         const dx = bx - ax, dz = bz - az, L2 = dx * dx + dz * dz || 1;
         let t = ((x - ax) * dx + (z - az) * dz) / L2; t = Math.max(0, Math.min(1, t));
         const d = Math.hypot(x - ax - t * dx, z - az - t * dz);
-        if (d > this.half[r] + 0.2) continue;
-        const y = this.y[s + i] + (this.y[s + i + 1] - this.y[s + i]) * t;
+        if (d > this.half[r] + 0.35) continue;
         const fl = w.rFlags[r];
-        if (!(fl & 4) && y < terrain + 0.0 && !(fl & 8)) { /* at-grade road */ }
+        const y = (fl & 12) ? this.y[s + i] + (this.y[s + i + 1] - this.y[s + i]) * t + 0.02 : terrain + 0.022;
         if (y <= py + above && y > best) { best = y; bestRoad = r; bestSeg = i; }
+      }
+    }
+    if (best <= -1e8) {
+      const [cx, cz] = chunkCoord(x, z);
+      const jl = this.junctionsByChunk.get(chunkKey(cx, cz));
+      if (jl) {
+        for (const jk of jl) {
+          const J = this.junctions.get(jk);
+          if (!J || Math.hypot(x - J.x, z - J.z) > J.radius + 1.2) continue;
+          const y = terrain + 0.022;
+          if (y <= py + above && y > best) {
+            best = y;
+            bestRoad = J.ends[0]?.way ?? 0;
+            bestSeg = 0;
+          }
+        }
       }
     }
     if (best > -1e8) return { y: best, road: bestRoad, seg: bestSeg };
@@ -546,6 +576,7 @@ export interface RoadChunkOut {
   manholes: number[]; // x,y,z
   lamps: number[];    // x,y,z,rot  (street lights placed along sidewalks)
   signalSites: number[];
+  barriers: number[]; // ax,az,ay,ayt,bx,bz,by,byt,nxw,nzw (10 floats per roadside/bridge barrier segment)
   segCount: number;
 }
 
@@ -553,18 +584,25 @@ export const MASK_RES = 1024;
 
 export function maskTri(mask: Uint8Array, x0: number, z0: number, ax: number, az: number, bx: number, bz: number, cx: number, cz: number) {
   const k = MASK_RES / CHUNK;
-  const A = [(ax - x0) * k, (az - z0) * k], B = [(bx - x0) * k, (bz - z0) * k], C = [(cx - x0) * k, (cz - z0) * k];
-  const minx = Math.max(0, Math.floor(Math.min(A[0], B[0], C[0]))), maxx = Math.min(MASK_RES - 1, Math.ceil(Math.max(A[0], B[0], C[0])));
-  const minz = Math.max(0, Math.floor(Math.min(A[1], B[1], C[1]))), maxz = Math.min(MASK_RES - 1, Math.ceil(Math.max(A[1], B[1], C[1])));
-  const area = (B[0] - A[0]) * (C[1] - A[1]) - (C[0] - A[0]) * (B[1] - A[1]);
+  const A0 = (ax - x0) * k, A1 = (az - z0) * k;
+  const B0 = (bx - x0) * k, B1 = (bz - z0) * k;
+  const C0 = (cx - x0) * k, C1 = (cz - z0) * k;
+  const minx = Math.max(0, Math.floor(Math.min(A0, B0, C0))), maxx = Math.min(MASK_RES - 1, Math.ceil(Math.max(A0, B0, C0)));
+  const minz = Math.max(0, Math.floor(Math.min(A1, B1, C1))), maxz = Math.min(MASK_RES - 1, Math.ceil(Math.max(A1, B1, C1)));
+  const area = (B0 - A0) * (C1 - A1) - (C0 - A0) * (B1 - A1);
   if (Math.abs(area) < 1e-6) return;
-  const inv = 1 / area;
+  const sgn = area > 0 ? 1 : -1;
+  const tol0 = -0.05 * (Math.hypot(C0 - B0, C1 - B1) || 1);
+  const tol1 = -0.05 * (Math.hypot(A0 - C0, A1 - C1) || 1);
+  const tol2 = -0.05 * (Math.hypot(B0 - A0, B1 - A1) || 1);
   for (let j = minz; j <= maxz; j++) for (let i = minx; i <= maxx; i++) {
     const px = i + 0.5, pz = j + 0.5;
-    const w0 = ((B[0] - px) * (C[1] - pz) - (C[0] - px) * (B[1] - pz)) * inv;
-    const w1 = ((C[0] - px) * (A[1] - pz) - (A[0] - px) * (C[1] - pz)) * inv;
-    const w2 = 1 - w0 - w1;
-    if (w0 >= -0.02 && w1 >= -0.02 && w2 >= -0.02) mask[j * MASK_RES + i] = 255;
+    const e0 = ((B0 - px) * (C1 - pz) - (C0 - px) * (B1 - pz)) * sgn;
+    if (e0 < tol0) continue;
+    const e1 = ((C0 - px) * (A1 - pz) - (A0 - px) * (C1 - pz)) * sgn;
+    if (e1 < tol1) continue;
+    const e2 = ((A0 - px) * (B1 - pz) - (B0 - px) * (A1 - pz)) * sgn;
+    if (e2 >= tol2) mask[j * MASK_RES + i] = 255;
   }
 }
 
@@ -588,13 +626,29 @@ export function* buildRoadChunk(net: RoadNet, cx: number, cz: number, near: bool
   const road = new GBuf(), marks = new GBuf(), curbs = new GBuf(), struct = new GBuf();
   const x0 = WX0 + cx * CHUNK, z0 = WZ0 + cz * CHUNK;
   const mask = near ? new Uint8Array(MASK_RES * MASK_RES) : null;
-  const out: RoadChunkOut = { road, marks, curbs, struct, mask, maskRes: MASK_RES, manholes: [], lamps: [], signalSites: [], segCount: 0 };
+  const out: RoadChunkOut = { road, marks, curbs, struct, mask, maskRes: MASK_RES, manholes: [], lamps: [], signalSites: [], barriers: [], segCount: 0 };
   const key = chunkKey(cx, cz);
   const list = net.segsByChunk.get(key) || [];
-  const FAR_DROP = near ? 0 : -0.62; // far roads sit just above the (lowered) far terrain
+  const FAR_DROP = near ? 0 : -0.04; // far roads sit cleanly above far terrain (-0.22) without deep horizon seams
   let counter = 0;
 
   const groundY = (x: number, z: number) => demAt(w, x, z);
+  const terrainInfo = (px: number, pz: number): { minY: number; landSurfY: number } => {
+    const st = 8;
+    const fx = (px - WX0) / st, fz = (pz - WZ0) / st;
+    const ix = Math.floor(fx), iz = Math.floor(fz);
+    const tx = fx - ix, tz = fz - iz;
+    const gx0 = WX0 + ix * st, gz0 = WZ0 + iz * st;
+    const h00 = demAt(w, gx0, gz0) + SIDEWALK, h10 = demAt(w, gx0 + st, gz0) + SIDEWALK;
+    const h01 = demAt(w, gx0, gz0 + st) + SIDEWALK, h11 = demAt(w, gx0 + st, gz0 + st) + SIDEWALK;
+    const l00 = landAt(w, gx0, gz0), l10 = landAt(w, gx0 + st, gz0);
+    const l01 = landAt(w, gx0, gz0 + st), l11 = landAt(w, gx0 + st, gz0 + st);
+    const y00 = l00 ? h00 : -4.0, y10 = l10 ? h10 : -4.0;
+    const y01 = l01 ? h01 : -4.0, y11 = l11 ? h11 : -4.0;
+    const bilin = (y00 * (1 - tx) + y10 * tx) * (1 - tz) + (y01 * (1 - tx) + y11 * tx) * tz;
+    const landBilin = (h00 * (1 - tx) + h10 * tx) * (1 - tz) + (h01 * (1 - tx) + h11 * tx) * tz;
+    return { minY: Math.min(bilin, y00, y10, y01, y11), landSurfY: (l00 && l10 && l01 && l11) ? bilin : landBilin };
+  };
   const overlapsOtherRoad = (px: number, pz: number, py: number, selfWay: number, pad = 0.08): boolean => {
     const gx0 = Math.floor(px / 24), gz0 = Math.floor(pz / 24);
     for (let ox = -1; ox <= 1; ox++) for (let oz = -1; oz <= 1; oz++) {
@@ -603,12 +657,15 @@ export function* buildRoadChunk(net: RoadNet, cx: number, cz: number, near: bool
       for (const pk of q) {
         const r2 = Math.floor(pk / 65536), i2 = pk % 65536;
         if (r2 === selfWay || w.rCls[r2] > 7) continue;
-        const fl2 = w.rFlags[r2], s2 = w.rStart[r2];
+        const fl2 = w.rFlags[r2], s2 = w.rStart[r2], n2 = w.rN[r2];
         if ((fl2 & 8) && (net.tunnelDepth[s2 + i2] + net.tunnelDepth[s2 + i2 + 1]) * 0.5 >= 4.2) continue;
         const ax2 = pts[(s2 + i2) * 2], az2 = pts[(s2 + i2) * 2 + 1];
         const dx2 = pts[(s2 + i2 + 1) * 2] - ax2, dz2 = pts[(s2 + i2 + 1) * 2 + 1] - az2;
         const L2 = dx2 * dx2 + dz2 * dz2 || 1;
-        let t2 = ((px - ax2) * dx2 + (pz - az2) * dz2) / L2; t2 = Math.max(0, Math.min(1, t2));
+        const rawT = ((px - ax2) * dx2 + (pz - az2) * dz2) / L2;
+        if (rawT < 0 && i2 === 0 && net.twoWayNode.has(nkey(ax2, az2)) && -rawT * Math.sqrt(L2) > 0.35) continue;
+        if (rawT > 1 && i2 === n2 - 2 && net.twoWayNode.has(nkey(ax2 + dx2, az2 + dz2)) && (rawT - 1) * Math.sqrt(L2) > 0.35) continue;
+        const t2 = Math.max(0, Math.min(1, rawT));
         const qx = ax2 + t2 * dx2, qz = az2 + t2 * dz2;
         if (Math.hypot(px - qx, pz - qz) >= net.half[r2] - pad) continue;
         const y2 = (fl2 & 12) ? net.y[s2 + i2] + (net.y[s2 + i2 + 1] - net.y[s2 + i2]) * t2 : groundY(qx, qz);
@@ -631,15 +688,23 @@ export function* buildRoadChunk(net: RoadNet, cx: number, cz: number, near: bool
     if (cls >= 8 && !bridge) continue; // paths / plazas are painted into the ground control texture
     const dx = (bx - ax) / L, dz = (bz - az) / L, nx = -dz, nz = dx;
     out.segCount++;
-    // mitre offsets at both ends (only at plain interior nodes)
+    // mitre offsets at both ends (plain interior nodes AND 2-way OSM split continuations)
     const mitre = (k: number, fwd: boolean): [number, number] => {
       const kk = s + k;
       const kn = nkey(pts[kk * 2], pts[kk * 2 + 1]);
       if (net.junctions.has(kn)) return [nx, nz];
       const j2 = fwd ? k + 1 : k - 1;
-      if (j2 < 0 || j2 >= n) return [nx, nz];
-      const ox = pts[(s + j2) * 2] - pts[kk * 2], oz = pts[(s + j2) * 2 + 1] - pts[kk * 2 + 1], ol = Math.hypot(ox, oz) || 1;
-      const ex = fwd ? ox / ol : -ox / ol, ez = fwd ? oz / ol : -oz / ol; // direction of the other segment (travel direction)
+      let odx = 0, odz = 0;
+      if (j2 >= 0 && j2 < n) {
+        const ox = pts[(s + j2) * 2] - pts[kk * 2], oz = pts[(s + j2) * 2 + 1] - pts[kk * 2 + 1], ol = Math.hypot(ox, oz) || 1;
+        odx = ox / ol; odz = oz / ol;
+      } else {
+        const tw = net.twoWayNode.get(kn);
+        if (!tw) return [nx, nz];
+        odx = tw[0] === r ? tw[4] : tw[1];
+        odz = tw[0] === r ? tw[5] : tw[2];
+      }
+      const ex = fwd ? odx : -odx, ez = fwd ? odz : -odz; // direction of the other segment (travel direction)
       const n2x = -ez, n2z = ex;
       let mx = nx + n2x, mz = nz + n2z; const ml = Math.hypot(mx, mz);
       if (ml < 0.3) return [nx, nz];
@@ -658,24 +723,27 @@ export function* buildRoadChunk(net: RoadNet, cx: number, cz: number, near: bool
     const asphaltCol: [number, number, number] = cls >= 8 ? [baseCol, baseCol * 0.97, baseCol * 0.92] : [baseCol, baseCol, baseCol * 1.03];
     // ----- ribbon
     let prevL = -1, prevR = -1;
-    const rowPts: { lx: number; lz: number; rx: number; rz: number; y: number; x: number; z: number }[] = [];
+    const rowPts: { lx: number; lz: number; rx: number; rz: number; y: number; x: number; z: number; ox: number; oz: number }[] = [];
     for (let k = 0; k <= steps; k++) {
       const t = k / steps;
       const ox = mS[0] + (mE[0] - mS[0]) * t, oz = mS[1] + (mE[1] - mS[1]) * t;
       const x = ax + (bx - ax) * t, z = az + (bz - az) * t;
       const y = yAt(t, x, z);
       const lx = x - ox * half, lz = z - oz * half, rx = x + ox * half, rz = z + oz * half;
-      rowPts.push({ lx, lz, rx, rz, y, x, z });
+      rowPts.push({ lx, lz, rx, rz, y, x, z, ox, oz });
       const lv = road.vert(lx, y, lz, 0, 1, 0, asphaltCol[0], asphaltCol[1], asphaltCol[2]);
       const rv = road.vert(rx, y, rz, 0, 1, 0, asphaltCol[0], asphaltCol[1], asphaltCol[2]);
       if (k > 0) { road.tri(prevL, prevR, rv); road.tri(prevL, rv, lv); }
       prevL = lv; prevR = rv;
     }
     if (mask && net.carved[r]) {
+      const mHalf = tunnel ? half : Math.max(0.5, half - 0.12);
       for (let k = 0; k < steps; k++) {
         const a = rowPts[k], b = rowPts[k + 1];
-        maskTri(mask, x0, z0, a.lx, a.lz, a.rx, a.rz, b.rx, b.rz);
-        maskTri(mask, x0, z0, a.lx, a.lz, b.rx, b.rz, b.lx, b.lz);
+        const alx = a.x - a.ox * mHalf, alz = a.z - a.oz * mHalf, arx = a.x + a.ox * mHalf, arz = a.z + a.oz * mHalf;
+        const blx = b.x - b.ox * mHalf, blz = b.z - b.oz * mHalf, brx = b.x + b.ox * mHalf, brz = b.z + b.oz * mHalf;
+        maskTri(mask, x0, z0, alx, alz, arx, arz, brx, brz);
+        maskTri(mask, x0, z0, alx, alz, brx, brz, blx, blz);
       }
     }
     if (!near) {
@@ -695,7 +763,42 @@ export function* buildRoadChunk(net: RoadNet, cx: number, cz: number, near: bool
       continue;
     }
     // =============== near-LOD detail ===============
-    const sidewalkTop = (x: number, z: number) => groundY(x, z) + SIDEWALK;
+    // Watertight edge foundation skirt + curb-cut/sidewalk seal along every carved non-bridge road
+    if (!bridge && net.carved[r]) {
+      const APRON = 0.85;
+      for (const sgn of [1, -1]) {
+        for (let k = 0; k < steps; k++) {
+          const a = rowPts[k], b = rowPts[k + 1];
+          const axE = sgn > 0 ? a.rx : a.lx, azE = sgn > 0 ? a.rz : a.lz;
+          const bxE = sgn > 0 ? b.rx : b.lx, bzE = sgn > 0 ? b.rz : b.lz;
+          const al = Math.hypot(a.ox, a.oz) || 1, bl = Math.hypot(b.ox, b.oz) || 1;
+          const aox = (a.ox * sgn) / al, aoz = (a.oz * sgn) / al;
+          const box = (b.ox * sgn) / bl, boz = (b.oz * sgn) / bl;
+          const axO = axE + aox * APRON, azO = azE + aoz * APRON;
+          const bxO = bxE + box * APRON, bzO = bzE + boz * APRON;
+          const tAInf = terrainInfo(axE, azE), tBInf = terrainInfo(bxE, bzE);
+          const yBotA = Math.min(a.y, tAInf.minY) - 1.5, yBotB = Math.min(b.y, tBInf.minY) - 1.5;
+          // Vertical foundation skirt under road edge (seals any terrain/curb offset)
+          const s0 = curbs.vert(axE, yBotA, azE, -aox, 0, -aoz, CONC[0] * 0.78, CONC[1] * 0.78, CONC[2] * 0.78);
+          const s1 = curbs.vert(bxE, yBotB, bzE, -box, 0, -boz, CONC[0] * 0.78, CONC[1] * 0.78, CONC[2] * 0.78);
+          const s2 = curbs.vert(bxE, b.y + 0.002, bzE, -box, 0, -boz, CONC[0] * 0.85, CONC[1] * 0.85, CONC[2] * 0.85);
+          const s3 = curbs.vert(axE, a.y + 0.002, azE, -aox, 0, -aoz, CONC[0] * 0.85, CONC[1] * 0.85, CONC[2] * 0.85);
+          curbs.tri(s0, s2, s1); curbs.tri(s0, s3, s2);
+          if (!tunnel) {
+            const mx = (axO + bxO) * 0.5, mz = (azO + bzO) * 0.5, my = (a.y + b.y) * 0.5;
+            const inInter = overlapsOtherRoad(mx, mz, my, r, 0.05);
+            const yaO = inInter ? Math.min(a.y, groundY(axO, azO)) - 0.015 : terrainInfo(axO, azO).landSurfY - 0.002;
+            const ybO = inInter ? Math.min(b.y, groundY(bxO, bzO)) - 0.015 : terrainInfo(bxO, bzO).landSurfY - 0.002;
+            const ac: [number, number, number] = inInter ? asphaltCol : [CONC[0] * 0.95, CONC[1] * 0.95, CONC[2] * 0.95];
+            const p0 = curbs.vert(axE, a.y - 0.005, azE, 0, 1, 0, ac[0], ac[1], ac[2]);
+            const p1 = curbs.vert(bxE, b.y - 0.005, bzE, 0, 1, 0, ac[0], ac[1], ac[2]);
+            const p2 = curbs.vert(bxO, ybO, bzO, 0, 1, 0, ac[0], ac[1], ac[2]);
+            const p3 = curbs.vert(axO, yaO, azO, 0, 1, 0, ac[0], ac[1], ac[2]);
+            curbs.tri(p0, p2, p1); curbs.tri(p0, p3, p2);
+          }
+        }
+      }
+    }
     // curb / barrier trims at junctions
     let trimRS = 0, trimLS = 0, trimRE = 0, trimLE = 0;
     let crossS = 0, crossE = 0, hasCrossS = false, hasCrossE = false;
@@ -715,27 +818,50 @@ export function* buildRoadChunk(net: RoadNet, cx: number, cz: number, near: bool
       for (let k = 0; k <= m; k++) {
         const t = (sA + (len * k) / m) / L;
         const o0 = mS[0] + (mE[0] - mS[0]) * t, o1 = mS[1] + (mE[1] - mS[1]) * t;
-        const x = ax + (bx - ax) * t + o0 * half * sgn, z = az + (bz - az) * t + o1 * half * sgn;
-        const yr = bridge || tunnel ? yA + (yB - yA) * t : groundY(x, z);
-        const yt = bridge ? yr + barrierH : tunnel ? sidewalkTop(x, z) : (yr + SIDEWALK + barrierH);
+        const cxPt = ax + (bx - ax) * t, czPt = az + (bz - az) * t;
+        const x = cxPt + o0 * half * sgn, z = czPt + o1 * half * sgn;
+        const yRoad = bridge || tunnel ? yA + (yB - yA) * t : groundY(cxPt, czPt);
+        const yr = bridge || tunnel ? yRoad : groundY(x, z);
+        const tInf = bridge ? null : terrainInfo(x, z);
+        const yBot = bridge ? yr - 0.08 : Math.min(yRoad, yr, tInf!.minY) - 1.5;
+        const yt = bridge
+          ? yr + barrierH
+          : tunnel
+            ? Math.max(yr + SIDEWALK, tInf!.landSurfY)
+            : Math.max(yRoad + SIDEWALK, yr + SIDEWALK, tInf!.landSurfY) + barrierH;
         const outx = o0 * sgn, outz = o1 * sgn;
         const ol = Math.hypot(outx, outz) || 1;
-        const cur = [x, z, yr, yt, outx / ol, outz / ol];
-        if (pa && !overlapsOtherRoad((pa[0] + cur[0]) * 0.5, (pa[1] + cur[1]) * 0.5, (pa[2] + cur[2]) * 0.5, r, 0.12)) {
+        const cur = [x, z, yBot, yt, outx / ol, outz / ol, yr];
+        if (pa && !overlapsOtherRoad((pa[0] + cur[0]) * 0.5, (pa[1] + cur[1]) * 0.5, (pa[6] + cur[6]) * 0.5, r, 0.12)) {
           const col: [number, number, number] = bridge || cls <= 2 ? [0.4, 0.4, 0.39] : CONC;
           const nxw = -cur[4], nzw = -cur[5]; // wall faces the road
+          if (near && barrierH > 0) {
+            out.barriers.push(pa[0], pa[1], pa[6], pa[3], cur[0], cur[1], cur[6], cur[3], nxw, nzw);
+          }
           const v0 = curbs.vert(pa[0], pa[2], pa[1], nxw, 0, nzw, col[0] * 0.9, col[1] * 0.9, col[2] * 0.9);
           const v1 = curbs.vert(cur[0], cur[2], cur[1], nxw, 0, nzw, col[0] * 0.9, col[1] * 0.9, col[2] * 0.9);
           const v2 = curbs.vert(cur[0], cur[3], cur[1], nxw, 0, nzw, col[0] * 0.9, col[1] * 0.9, col[2] * 0.9);
           const v3 = curbs.vert(pa[0], pa[3], pa[1], nxw, 0, nzw, col[0] * 0.9, col[1] * 0.9, col[2] * 0.9);
           if (sgn > 0) { curbs.tri(v0, v2, v1); curbs.tri(v0, v3, v2); } else { curbs.tri(v0, v1, v2); curbs.tri(v0, v2, v3); }
-          // top strip
-          const tw = bridge || cls <= 2 ? 0.35 : 0.5;
-          const t0 = curbs.vert(pa[0], pa[3] + 0.004, pa[1], 0, 1, 0, col[0] * 1.15, col[1] * 1.15, col[2] * 1.15);
-          const t1 = curbs.vert(cur[0], cur[3] + 0.004, cur[1], 0, 1, 0, col[0] * 1.15, col[1] * 1.15, col[2] * 1.15);
-          const t2 = curbs.vert(cur[0] + cur[4] * tw, cur[3] + 0.004, cur[1] + cur[5] * tw, 0, 1, 0, col[0] * 1.15, col[1] * 1.15, col[2] * 1.15);
-          const t3 = curbs.vert(pa[0] + pa[4] * tw, pa[3] + 0.004, pa[1] + pa[5] * tw, 0, 1, 0, col[0] * 1.15, col[1] * 1.15, col[2] * 1.15);
+          // top strip (overlaps road mask edge completely) + outer retaining skirt
+          const tw = bridge || cls <= 2 ? 0.45 : 0.95;
+          const inOff = -0.03;
+          const ox0 = pa[0] + pa[4] * tw, oz0 = pa[1] + pa[5] * tw;
+          const ox1 = cur[0] + cur[4] * tw, oz1 = cur[1] + cur[5] * tw;
+          const oy0 = bridge ? pa[3] + 0.005 : Math.max(pa[3], terrainInfo(ox0, oz0).landSurfY) + 0.008;
+          const oy1 = bridge ? cur[3] + 0.005 : Math.max(cur[3], terrainInfo(ox1, oz1).landSurfY) + 0.008;
+          const t0 = curbs.vert(pa[0] + pa[4] * inOff, pa[3] + 0.005, pa[1] + pa[5] * inOff, 0, 1, 0, col[0] * 1.15, col[1] * 1.15, col[2] * 1.15);
+          const t1 = curbs.vert(cur[0] + cur[4] * inOff, cur[3] + 0.005, cur[1] + cur[5] * inOff, 0, 1, 0, col[0] * 1.15, col[1] * 1.15, col[2] * 1.15);
+          const t2 = curbs.vert(ox1, oy1, oz1, 0, 1, 0, col[0] * 1.15, col[1] * 1.15, col[2] * 1.15);
+          const t3 = curbs.vert(ox0, oy0, oz0, 0, 1, 0, col[0] * 1.15, col[1] * 1.15, col[2] * 1.15);
           if (sgn > 0) { curbs.tri(t0, t3, t2); curbs.tri(t0, t2, t1); } else { curbs.tri(t0, t1, t2); curbs.tri(t0, t2, t3); }
+          if (!bridge) {
+            const w0 = curbs.vert(ox0, pa[2], oz0, cur[4], 0, cur[5], col[0] * 0.88, col[1] * 0.88, col[2] * 0.88);
+            const w1 = curbs.vert(ox1, cur[2], oz1, cur[4], 0, cur[5], col[0] * 0.88, col[1] * 0.88, col[2] * 0.88);
+            const w2 = curbs.vert(ox1, oy1, oz1, cur[4], 0, cur[5], col[0] * 0.88, col[1] * 0.88, col[2] * 0.88);
+            const w3 = curbs.vert(ox0, oy0, oz0, cur[4], 0, cur[5], col[0] * 0.88, col[1] * 0.88, col[2] * 0.88);
+            curbs.tri(w0, w1, w2); curbs.tri(w0, w2, w3);
+          }
         }
         pa = cur;
       }
@@ -778,33 +904,50 @@ export function* buildRoadChunk(net: RoadNet, cx: number, cz: number, near: bool
         }
       }
     }
-    // --- tunnel lid and walls
-    if (tunnel && net.lidWays[r]) {
+    // --- tunnel lid, portal retaining walls, and tunnel bore walls
+    if (tunnel) {
       const d0 = net.tunnelDepth[s + i], d1 = net.tunnelDepth[s + i + 1];
       for (let k = 0; k < steps; k++) {
         const a = rowPts[k], b = rowPts[k + 1];
         const da = d0 + (d1 - d0) * (k / steps), db = d0 + (d1 - d0) * ((k + 1) / steps);
-        if ((da + db) / 2 < 4.2) continue;
-        const ya = groundY(a.x, a.z) + SIDEWALK + 0.03, yb2 = groundY(b.x, b.z) + SIDEWALK + 0.03;
-        const wd = 0.8;
-        const park = parkAt(w, a.x, a.z);
-        const top: [number, number, number] = park ? [0.09, 0.17, 0.05] : [0.36, 0.35, 0.33];
-        const ceil: [number, number, number] = [0.3, 0.3, 0.3];
-        const t0 = struct.vert(a.lx - nx * wd, ya, a.lz - nz * wd, 0, 1, 0, top[0], top[1], top[2]), t1 = struct.vert(a.rx + nx * wd, ya, a.rz + nz * wd, 0, 1, 0, top[0], top[1], top[2]);
-        const t2 = struct.vert(b.rx + nx * wd, yb2, b.rz + nz * wd, 0, 1, 0, top[0], top[1], top[2]), t3 = struct.vert(b.lx - nx * wd, yb2, b.lz - nz * wd, 0, 1, 0, top[0], top[1], top[2]);
-        struct.tri(t0, t1, t2); struct.tri(t0, t2, t3);
-        const cy1 = a.y + 5.0, cy2 = b.y + 5.0;
-        const c0 = struct.vert(a.lx, cy1, a.lz, 0, -1, 0, ceil[0], ceil[1], ceil[2]), c1 = struct.vert(a.rx, cy1, a.rz, 0, -1, 0, ceil[0], ceil[1], ceil[2]);
-        const c2 = struct.vert(b.rx, cy2, b.rz, 0, -1, 0, ceil[0], ceil[1], ceil[2]), c3 = struct.vert(b.lx, cy2, b.lz, 0, -1, 0, ceil[0], ceil[1], ceil[2]);
-        struct.tri(c0, c2, c1); struct.tri(c0, c3, c2);
-        // ceiling lights (glow)
-        if (k % 1 === 0) { const mx = (a.x + b.x) / 2, mz = (a.z + b.z) / 2, my = (cy1 + cy2) / 2 - 0.05; struct.box(mx, my - 0.1, mz, 0.4, 0.1, half * 1.3, Math.atan2(-nz, nx) + Math.PI / 2, [1, 0.95, 0.8], 1); }
-        for (const sg of [1, -1]) {
-          const px0 = a.x + nx * sg * half, pz0 = a.z + nz * sg * half, px1 = b.x + nx * sg * half, pz1 = b.z + nz * sg * half;
-          const wc: [number, number, number] = [0.5, 0.5, 0.48];
-          const q0 = struct.vert(px0, a.y, pz0, -nx * sg, 0, -nz * sg, wc[0], wc[1], wc[2]), q1 = struct.vert(px1, b.y, pz1, -nx * sg, 0, -nz * sg, wc[0], wc[1], wc[2]);
-          const q2 = struct.vert(px1, cy2, pz1, -nx * sg, 0, -nz * sg, wc[0], wc[1], wc[2]), q3 = struct.vert(px0, cy1, pz0, -nx * sg, 0, -nz * sg, wc[0], wc[1], wc[2]);
-          if (sg > 0) { struct.tri(q0, q2, q1); struct.tri(q0, q3, q2); } else { struct.tri(q0, q1, q2); struct.tri(q0, q2, q3); }
+        const deepBore = Boolean(net.lidWays[r]) && (da + db) / 2 >= 4.2;
+        if (deepBore) {
+          const ya = groundY(a.x, a.z) + SIDEWALK + 0.03, yb2 = groundY(b.x, b.z) + SIDEWALK + 0.03;
+          const wd = 0.8;
+          const park = parkAt(w, a.x, a.z);
+          const top: [number, number, number] = park ? [0.09, 0.17, 0.05] : [0.36, 0.35, 0.33];
+          const ceil: [number, number, number] = [0.3, 0.3, 0.3];
+          const t0 = struct.vert(a.lx - nx * wd, ya, a.lz - nz * wd, 0, 1, 0, top[0], top[1], top[2]), t1 = struct.vert(a.rx + nx * wd, ya, a.rz + nz * wd, 0, 1, 0, top[0], top[1], top[2]);
+          const t2 = struct.vert(b.rx + nx * wd, yb2, b.rz + nz * wd, 0, 1, 0, top[0], top[1], top[2]), t3 = struct.vert(b.lx - nx * wd, yb2, b.lz - nz * wd, 0, 1, 0, top[0], top[1], top[2]);
+          struct.tri(t0, t1, t2); struct.tri(t0, t2, t3);
+          const cy1 = a.y + 5.0, cy2 = b.y + 5.0;
+          const c0 = struct.vert(a.lx, cy1, a.lz, 0, -1, 0, ceil[0], ceil[1], ceil[2]), c1 = struct.vert(a.rx, cy1, a.rz, 0, -1, 0, ceil[0], ceil[1], ceil[2]);
+          const c2 = struct.vert(b.rx, cy2, b.rz, 0, -1, 0, ceil[0], ceil[1], ceil[2]), c3 = struct.vert(b.lx, cy2, b.lz, 0, -1, 0, ceil[0], ceil[1], ceil[2]);
+          struct.tri(c0, c2, c1); struct.tri(c0, c3, c2);
+          const mx = (a.x + b.x) / 2, mz = (a.z + b.z) / 2, my = (cy1 + cy2) / 2 - 0.05;
+          struct.box(mx, my - 0.1, mz, 0.4, 0.1, half * 1.3, Math.atan2(-nz, nx) + Math.PI / 2, [1, 0.95, 0.8], 1);
+          for (const sg of [1, -1]) {
+            const px0 = sg > 0 ? a.rx : a.lx, pz0 = sg > 0 ? a.rz : a.lz;
+            const px1 = sg > 0 ? b.rx : b.lx, pz1 = sg > 0 ? b.rz : b.lz;
+            const wc: [number, number, number] = [0.5, 0.5, 0.48];
+            const q0 = struct.vert(px0, a.y - 0.8, pz0, -nx * sg, 0, -nz * sg, wc[0], wc[1], wc[2]), q1 = struct.vert(px1, b.y - 0.8, pz1, -nx * sg, 0, -nz * sg, wc[0], wc[1], wc[2]);
+            const q2 = struct.vert(px1, Math.max(cy2, yb2), pz1, -nx * sg, 0, -nz * sg, wc[0], wc[1], wc[2]), q3 = struct.vert(px0, Math.max(cy1, ya), pz0, -nx * sg, 0, -nz * sg, wc[0], wc[1], wc[2]);
+            if (sg > 0) { struct.tri(q0, q2, q1); struct.tri(q0, q3, q2); } else { struct.tri(q0, q1, q2); struct.tri(q0, q2, q3); }
+          }
+        } else if (da > 0.02 || db > 0.02) {
+          // Open tunnel portal ramp retaining walls (seals sunken portal cuts completely)
+          for (const sg of [1, -1]) {
+            const px0 = sg > 0 ? a.rx : a.lx, pz0 = sg > 0 ? a.rz : a.lz;
+            const px1 = sg > 0 ? b.rx : b.lx, pz1 = sg > 0 ? b.rz : b.lz;
+            const yaTop = Math.max(groundY(px0, pz0) + SIDEWALK, terrainInfo(px0, pz0).landSurfY) + 0.02;
+            const ybTop = Math.max(groundY(px1, pz1) + SIDEWALK, terrainInfo(px1, pz1).landSurfY) + 0.02;
+            const wc: [number, number, number] = [0.44, 0.44, 0.42];
+            const q0 = struct.vert(px0, a.y - 1.4, pz0, -nx * sg, 0, -nz * sg, wc[0], wc[1], wc[2]);
+            const q1 = struct.vert(px1, b.y - 1.4, pz1, -nx * sg, 0, -nz * sg, wc[0], wc[1], wc[2]);
+            const q2 = struct.vert(px1, ybTop, pz1, -nx * sg, 0, -nz * sg, wc[0], wc[1], wc[2]);
+            const q3 = struct.vert(px0, yaTop, pz0, -nx * sg, 0, -nz * sg, wc[0], wc[1], wc[2]);
+            if (sg > 0) { struct.tri(q0, q2, q1); struct.tri(q0, q3, q2); } else { struct.tri(q0, q1, q2); struct.tri(q0, q2, q3); }
+          }
         }
       }
     }
@@ -938,15 +1081,38 @@ export function* buildRoadChunk(net: RoadNet, cx: number, cz: number, near: bool
   const jl = net.junctionsByChunk.get(key) || [];
   for (const jk of jl) {
     const J = net.junctions.get(jk)!;
-    const JB = near ? 0.011 : 0;
+    const JB = near ? 0.014 : 0;
     const y = groundY(J.x, J.z) + FAR_DROP + JB;
     const col = ASPH[4] ?? 0.12;
     if (near || J.radius > 6) {
       const R = J.radius, N = 16;
+      const mR = Math.max(0.5, R - 0.12);
       const c0 = road.vert(J.x, y, J.z, 0, 1, 0, col, col, col * 1.03);
       const ring: number[] = [];
-      for (let k = 0; k < N; k++) { const a = (k / N) * Math.PI * 2; const px = J.x + Math.cos(a) * R, pz = J.z + Math.sin(a) * R; ring.push(road.vert(px, groundY(px, pz) + FAR_DROP + JB, pz, 0, 1, 0, col, col, col * 1.03)); }
-      for (let k = 0; k < N; k++) { road.tri(c0, ring[(k + 1) % N], ring[k]); if (mask) { const a0 = (k / N) * Math.PI * 2, a1 = ((k + 1) / N) * Math.PI * 2; maskTri(mask, x0, z0, J.x, J.z, J.x + Math.cos(a0) * R, J.z + Math.sin(a0) * R, J.x + Math.cos(a1) * R, J.z + Math.sin(a1) * R); } }
+      const ringXYZ: [number, number, number][] = [];
+      for (let k = 0; k < N; k++) {
+        const a = (k / N) * Math.PI * 2;
+        const px = J.x + Math.cos(a) * R, pz = J.z + Math.sin(a) * R;
+        const py = groundY(px, pz) + FAR_DROP + JB;
+        ringXYZ.push([px, py, pz]);
+        ring.push(road.vert(px, py, pz, 0, 1, 0, col, col, col * 1.03));
+      }
+      for (let k = 0; k < N; k++) {
+        road.tri(c0, ring[(k + 1) % N], ring[k]);
+        if (mask) {
+          const a0 = (k / N) * Math.PI * 2, a1 = ((k + 1) / N) * Math.PI * 2;
+          maskTri(mask, x0, z0, J.x, J.z, J.x + Math.cos(a0) * mR, J.z + Math.sin(a0) * mR, J.x + Math.cos(a1) * mR, J.z + Math.sin(a1) * mR);
+        }
+        if (near) {
+          // Perimeter vertical foundation skirt around junction disc
+          const pA = ringXYZ[k], pB = ringXYZ[(k + 1) % N];
+          const s0 = curbs.vert(pA[0], Math.min(pA[1], y) - 1.5, pA[2], 0, 1, 0, CONC[0] * 0.78, CONC[1] * 0.78, CONC[2] * 0.78);
+          const s1 = curbs.vert(pB[0], Math.min(pB[1], y) - 1.5, pB[2], 0, 1, 0, CONC[0] * 0.78, CONC[1] * 0.78, CONC[2] * 0.78);
+          const s2 = curbs.vert(pB[0], pB[1], pB[2], 0, 1, 0, CONC[0] * 0.85, CONC[1] * 0.85, CONC[2] * 0.85);
+          const s3 = curbs.vert(pA[0], pA[1], pA[2], 0, 1, 0, CONC[0] * 0.85, CONC[1] * 0.85, CONC[2] * 0.85);
+          curbs.tri(s0, s2, s1); curbs.tri(s0, s3, s2);
+        }
+      }
     }
     if (!near) continue;
     for (const F of J.fillets) {
@@ -954,7 +1120,19 @@ export function* buildRoadChunk(net: RoadNet, cx: number, cz: number, near: bool
       const base = road.n;
       for (let k = 0; k < P.length; k += 2) road.vert(P[k], groundY(P[k], P[k + 1]) + JB, P[k + 1], 0, 1, 0, col, col, col * 1.03);
       for (let k = 1; k + 1 < P.length / 2; k++) { road.tri(base, base + k + 1, base + k); if (mask) maskTri(mask, x0, z0, P[0], P[1], P[k * 2], P[k * 2 + 1], P[k * 2 + 2], P[k * 2 + 3]); }
-      // curb along the arc
+      // Perimeter skirt on fillet polygon edges
+      const np = P.length / 2;
+      for (let k = 0; k < np; k++) {
+        const k2 = (k + 1) % np;
+        const axF = P[k * 2], azF = P[k * 2 + 1], bxF = P[k2 * 2], bzF = P[k2 * 2 + 1];
+        const yaF = groundY(axF, azF) + JB, ybF = groundY(bxF, bzF) + JB;
+        const s0 = curbs.vert(axF, Math.min(yaF, y) - 1.5, azF, 0, 1, 0, CONC[0] * 0.78, CONC[1] * 0.78, CONC[2] * 0.78);
+        const s1 = curbs.vert(bxF, Math.min(ybF, y) - 1.5, bzF, 0, 1, 0, CONC[0] * 0.78, CONC[1] * 0.78, CONC[2] * 0.78);
+        const s2 = curbs.vert(bxF, ybF, bzF, 0, 1, 0, CONC[0] * 0.85, CONC[1] * 0.85, CONC[2] * 0.85);
+        const s3 = curbs.vert(axF, yaF, azF, 0, 1, 0, CONC[0] * 0.85, CONC[1] * 0.85, CONC[2] * 0.85);
+        curbs.tri(s0, s2, s1); curbs.tri(s0, s3, s2);
+      }
+      // curb along the arc (watertight vertical base + wide cap + outer retaining wall)
       const A = F.arc;
       for (let k = 0; k + 2 < A.length; k += 2) {
         const ax2 = A[k], az2 = A[k + 1], bx2 = A[k + 2], bz2 = A[k + 3];
@@ -964,15 +1142,27 @@ export function* buildRoadChunk(net: RoadNet, cx: number, cz: number, near: bool
         const nxw = ez / el, nzw = -ex / el;
         // outward normal of the fillet wall points towards the sidewalk (away from P): decide by sign vs polygon centre
         const sgn = ((P[0] - ax2) * nxw + (P[1] - az2) * nzw) > 0 ? -1 : 1;
-        const v0 = curbs.vert(ax2, ya, az2, nxw * sgn * -1, 0, nzw * sgn * -1, 0.33, 0.33, 0.32), v1 = curbs.vert(bx2, yb, bz2, nxw * sgn * -1, 0, nzw * sgn * -1, 0.33, 0.33, 0.32);
-        const v2 = curbs.vert(bx2, yb + SIDEWALK, bz2, nxw * sgn * -1, 0, nzw * sgn * -1, 0.33, 0.33, 0.32), v3 = curbs.vert(ax2, ya + SIDEWALK, az2, nxw * sgn * -1, 0, nzw * sgn * -1, 0.33, 0.33, 0.32);
-        curbs.tri(v0, v1, v2); curbs.tri(v0, v2, v3); curbs.tri(v0, v2, v1); curbs.tri(v0, v3, v2);
-        const tw = 0.5;
-        const ox = -nxw * sgn * -1 * 0, oz = 0; void ox; void oz;
-        const dxo = sgn * -1 * nxw * -1, dzo = sgn * -1 * nzw * -1;
-        const t0 = curbs.vert(ax2, ya + SIDEWALK + 0.004, az2, 0, 1, 0, 0.4, 0.4, 0.39), t1 = curbs.vert(bx2, yb + SIDEWALK + 0.004, bz2, 0, 1, 0, 0.4, 0.4, 0.39);
-        const t2 = curbs.vert(bx2 + dxo * tw, yb + SIDEWALK + 0.004, bz2 + dzo * tw, 0, 1, 0, 0.4, 0.4, 0.39), t3 = curbs.vert(ax2 + dxo * tw, ya + SIDEWALK + 0.004, az2 + dzo * tw, 0, 1, 0, 0.4, 0.4, 0.39);
-        curbs.tri(t0, t2, t1); curbs.tri(t0, t3, t2); curbs.tri(t0, t1, t2); curbs.tri(t0, t2, t3);
+        const tAInf = terrainInfo(ax2, az2), tBInf = terrainInfo(bx2, bz2);
+        const yBotA = Math.min(ya, y, tAInf.minY) - 1.5, yBotB = Math.min(yb, y, tBInf.minY) - 1.5;
+        const yTopA = Math.max(ya + SIDEWALK, y + SIDEWALK, tAInf.landSurfY);
+        const yTopB = Math.max(yb + SIDEWALK, y + SIDEWALK, tBInf.landSurfY);
+        const v0 = curbs.vert(ax2, yBotA, az2, nxw * sgn * -1, 0, nzw * sgn * -1, 0.33, 0.33, 0.32), v1 = curbs.vert(bx2, yBotB, bz2, nxw * sgn * -1, 0, nzw * sgn * -1, 0.33, 0.33, 0.32);
+        const v2 = curbs.vert(bx2, yTopB, bz2, nxw * sgn * -1, 0, nzw * sgn * -1, 0.33, 0.33, 0.32), v3 = curbs.vert(ax2, yTopA, az2, nxw * sgn * -1, 0, nzw * sgn * -1, 0.33, 0.33, 0.32);
+        curbs.tri(v0, v1, v2); curbs.tri(v0, v2, v3);
+        const tw = 0.95, inOff = -0.03;
+        const dxo = sgn * nxw, dzo = sgn * nzw;
+        const oxA = ax2 + dxo * tw, ozA = az2 + dzo * tw;
+        const oxB = bx2 + dxo * tw, ozB = bz2 + dzo * tw;
+        const oyA = Math.max(yTopA, terrainInfo(oxA, ozA).landSurfY) + 0.008;
+        const oyB = Math.max(yTopB, terrainInfo(oxB, ozB).landSurfY) + 0.008;
+        const t0 = curbs.vert(ax2 + dxo * inOff, yTopA + 0.005, az2 + dzo * inOff, 0, 1, 0, 0.4, 0.4, 0.39), t1 = curbs.vert(bx2 + dxo * inOff, yTopB + 0.005, bz2 + dzo * inOff, 0, 1, 0, 0.4, 0.4, 0.39);
+        const t2 = curbs.vert(oxB, oyB, ozB, 0, 1, 0, 0.4, 0.4, 0.39), t3 = curbs.vert(oxA, oyA, ozA, 0, 1, 0, 0.4, 0.4, 0.39);
+        curbs.tri(t0, t2, t1); curbs.tri(t0, t3, t2);
+        const w0 = curbs.vert(oxA, yBotA, ozA, dxo, 0, dzo, 0.32, 0.32, 0.31);
+        const w1 = curbs.vert(oxB, yBotB, ozB, dxo, 0, dzo, 0.32, 0.32, 0.31);
+        const w2 = curbs.vert(oxB, oyB, ozB, dxo, 0, dzo, 0.32, 0.32, 0.31);
+        const w3 = curbs.vert(oxA, oyA, ozA, dxo, 0, dzo, 0.32, 0.32, 0.31);
+        curbs.tri(w0, w1, w2); curbs.tri(w0, w2, w3);
       }
     }
   }
@@ -986,18 +1176,43 @@ export function* buildRoadChunk(net: RoadNet, cx: number, cz: number, near: bool
       for (const p of net.segsByChunk.get(nk) || []) {
         const r = Math.floor(p / 65536), i = p % 65536;
         if (!net.carved[r]) continue;
-        const s = w.rStart[r];
+        const s = w.rStart[r], n = w.rN[r];
         const ax = pts[(s + i) * 2], az = pts[(s + i) * 2 + 1], bx = pts[(s + i + 1) * 2], bz = pts[(s + i + 1) * 2 + 1];
         if (Math.max(ax, bx) < lo || Math.min(ax, bx) > hi || Math.max(az, bz) < loz || Math.min(az, bz) > hiz) continue;
         const L = Math.hypot(bx - ax, bz - az); if (L < 0.05) continue;
-        const h = net.half[r], nx = (-(bz - az) / L) * h, nz = ((bx - ax) / L) * h;
-        maskTri(mask, x0, z0, ax - nx, az - nz, ax + nx, az + nz, bx + nx, bz + nz);
-        maskTri(mask, x0, z0, ax - nx, az - nz, bx + nx, bz + nz, bx - nx, bz - nz);
+        const nx = -(bz - az) / L, nz = (bx - ax) / L;
+        const mitreN = (k: number, fwd: boolean): [number, number] => {
+          const kk = s + k;
+          const kn = nkey(pts[kk * 2], pts[kk * 2 + 1]);
+          if (net.junctions.has(kn)) return [nx, nz];
+          const j2 = fwd ? k + 1 : k - 1;
+          let odx = 0, odz = 0;
+          if (j2 >= 0 && j2 < n) {
+            const ox = pts[(s + j2) * 2] - pts[kk * 2], oz = pts[(s + j2) * 2 + 1] - pts[kk * 2 + 1], ol = Math.hypot(ox, oz) || 1;
+            odx = ox / ol; odz = oz / ol;
+          } else {
+            const tw = net.twoWayNode.get(kn);
+            if (!tw) return [nx, nz];
+            odx = tw[0] === r ? tw[4] : tw[1];
+            odz = tw[0] === r ? tw[5] : tw[2];
+          }
+          const ex = fwd ? odx : -odx, ez = fwd ? odz : -odz;
+          const n2x = -ez, n2z = ex;
+          let mx = nx + n2x, mz = nz + n2z; const ml = Math.hypot(mx, mz);
+          if (ml < 0.3) return [nx, nz];
+          mx /= ml; mz /= ml;
+          const sc = 1 / Math.max(0.55, mx * nx + mz * nz);
+          return [mx * sc, mz * sc];
+        };
+        const mS = mitreN(i, false), mE = mitreN(i + 1, true);
+        const h = (w.rFlags[r] & 8) ? net.half[r] : Math.max(0.5, net.half[r] - 0.12);
+        maskTri(mask, x0, z0, ax - mS[0] * h, az - mS[1] * h, ax + mS[0] * h, az + mS[1] * h, bx + mE[0] * h, bz + mE[1] * h);
+        maskTri(mask, x0, z0, ax - mS[0] * h, az - mS[1] * h, bx + mE[0] * h, bz + mE[1] * h, bx - mE[0] * h, bz - mE[1] * h);
       }
       for (const jk of net.junctionsByChunk.get(nk) || []) {
         const J = net.junctions.get(jk)!;
         if (J.x < lo - 20 || J.x > hi + 20 || J.z < loz - 20 || J.z > hiz + 20) continue;
-        const R = J.radius, N = 16;
+        const R = Math.max(0.5, J.radius - 0.12), N = 16;
         for (let k = 0; k < N; k++) { const a0 = (k / N) * Math.PI * 2, a1 = ((k + 1) / N) * Math.PI * 2; maskTri(mask, x0, z0, J.x, J.z, J.x + Math.cos(a0) * R, J.z + Math.sin(a0) * R, J.x + Math.cos(a1) * R, J.z + Math.sin(a1) * R); }
         for (const F of J.fillets) { const P = F.poly; for (let k = 1; k + 1 < P.length / 2; k++) maskTri(mask, x0, z0, P[0], P[1], P[k * 2], P[k * 2 + 1], P[k * 2 + 2], P[k * 2 + 3]); }
       }

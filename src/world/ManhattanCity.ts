@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { TelemetryData } from '../types/game';
 import { WorldData, loadWorld, landAt } from '../manhattan/world/data';
 import { World } from '../manhattan/world/world';
+import { PropCollider } from '../manhattan/world/props';
 import { G } from '../manhattan/world/materials';
 import { hoodAt } from '../manhattan/world/hoods';
 
@@ -42,19 +43,26 @@ export class ManhattanCity {
     G.uHorizon.value.set(0.73, 0.84, 0.95);
 
     this.spawn = this.findSpawn(0, 120);
-    // Prewarm the chunks around the spawn so the first frame is a real street.
+    // Prewarm the chunks around the spawn so the first frame is a real street and skyline.
     const focus = new THREE.Vector3(this.spawn.x, this.spawn.y, this.spawn.z);
-    for (let i = 0; i < 60 && this.inner.pendingNear() > 0; i++) {
+    for (let i = 0; i < 80 && this.inner.pendingNear() > 0; i++) {
       this.inner.update(focus, 24);
     }
-    this.inner.update(focus, 24);
+    // Prebuild initial skyline ring during loading so cross-street/avenue sightlines
+    // are complete from frame 1 and live driving stays at 60 FPS
+    for (let i = 0; i < 36; i++) {
+      this.inner.update(focus, 18);
+    }
 
     this.minimap = this.buildMinimap();
   }
 
   public update(dt: number, focus?: THREE.Vector3): void {
     G.uTime.value += dt;
-    if (focus) this.inner.update(focus, 10);
+    if (focus) {
+      const budget = this.inner.pendingNear() > 0 ? 4.0 : 1.6;
+      this.inner.update(focus, budget);
+    }
   }
 
   public isWaterAt(x: number, z: number): boolean {
@@ -98,6 +106,23 @@ export class ManhattanCity {
 
   public inside(x: number, z: number, y: number): boolean {
     return this.inner.col.inside(x, z, y);
+  }
+
+  public queryObstaclesNear(
+    x: number,
+    z: number,
+    outProps: PropCollider[],
+    outBarriers: Array<{ arr: number[]; idx: number }>,
+  ): void {
+    this.inner.queryObstaclesNear(x, z, outProps, outBarriers);
+  }
+
+  public breakProp(p: PropCollider): void {
+    this.inner.breakProp(p);
+  }
+
+  public resetBrokenProps(): void {
+    this.inner.resetBrokenProps();
   }
 
   /** Spawn on the closest real street to Times Square, aligned with traffic. */

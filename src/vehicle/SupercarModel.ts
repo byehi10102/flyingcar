@@ -5,6 +5,8 @@ import { WorldTextureSet } from '../world/ProceduralTextures';
 export class SupercarModel {
   public root: THREE.Group;
   public chassisBody: THREE.Group;
+  public charredCoreGroup: THREE.Group;
+  private isExploded = false;
 
   // Detachable / deformable sub-assemblies
   public frontBumperGroup: THREE.Group;
@@ -42,6 +44,43 @@ export class SupercarModel {
     this.root = new THREE.Group();
     this.chassisBody = new THREE.Group();
     this.root.add(this.chassisBody);
+
+    // Scorched bare spaceframe skeleton shown only after catastrophic explosion
+    this.charredCoreGroup = new THREE.Group();
+    this.charredCoreGroup.visible = false;
+    const scorchedMat = new THREE.MeshStandardMaterial({
+      color: 0x161412,
+      roughness: 0.92,
+      metalness: 0.35,
+    });
+    const emberMat = new THREE.MeshStandardMaterial({
+      color: 0x2b1105,
+      emissive: 0xff4500,
+      emissiveIntensity: 2.2,
+      roughness: 0.7,
+    });
+    const coreFloor = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.22, 2.85), scorchedMat);
+    coreFloor.position.set(0, 0.36, 0.05);
+    coreFloor.rotation.z = 0.06;
+    this.charredCoreGroup.add(coreFloor);
+    const engineBlock = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.44, 0.92), emberMat);
+    engineBlock.position.set(0, 0.56, 0.88);
+    engineBlock.rotation.set(0.08, 0.05, -0.09);
+    this.charredCoreGroup.add(engineBlock);
+    for (const side of [-1, 1]) {
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.14, 3.35), scorchedMat);
+      rail.position.set(side * 0.54, 0.42, 0);
+      rail.rotation.y = side * 0.04;
+      this.charredCoreGroup.add(rail);
+      const rollBar = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.48, 0.09), scorchedMat);
+      rollBar.position.set(side * 0.44, 0.72, 0.22);
+      rollBar.rotation.z = -side * 0.18;
+      this.charredCoreGroup.add(rollBar);
+    }
+    const crossBrace = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.09, 0.12), emberMat);
+    crossBrace.position.set(0, 0.48, -0.82);
+    this.charredCoreGroup.add(crossBrace);
+    this.root.add(this.charredCoreGroup);
 
     // Core Materials — Glossy Obsidian Black Lamborghini finish
     const obsidianPaint = new THREE.MeshPhysicalMaterial({
@@ -575,8 +614,20 @@ export class SupercarModel {
     // Wheels
     const wheelDmgs = [dmg.wheelFL, dmg.wheelFR, dmg.wheelRL, dmg.wheelRR];
     for (let i = 0; i < 4; i++) {
-      this.wheelSteerPivots[i].visible = wheelDmgs[i] < 1;
+      this.wheelSteerPivots[i].visible = !this.isExploded && wheelDmgs[i] < 1;
       this.wheelSpinGroups[i].rotation.z = wheelDmgs[i] * 0.28; // bent axle camber when damaged
+    }
+  }
+
+  /**
+   * Switches between intact/damaged vehicle body and completely blown-apart skeletal core
+   */
+  public setExplodedState(exploded: boolean) {
+    this.isExploded = exploded;
+    this.chassisBody.visible = !exploded;
+    this.charredCoreGroup.visible = exploded;
+    for (let i = 0; i < 4; i++) {
+      this.wheelSteerPivots[i].visible = !exploded;
     }
   }
 }

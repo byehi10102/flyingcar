@@ -98,6 +98,7 @@ export interface DetachedDebris {
   velocity: THREE.Vector3;
   angularVelocity: THREE.Vector3;
   life: number;
+  trailingFire?: boolean;
 }
 
 export interface ParticleItem {
@@ -106,5 +107,5 @@ export interface ParticleItem {
   life: number;
   maxLife: number;
   scaleRate: number;
-  type: 'spark' | 'smoke' | 'fire' | 'shockwave';
+  type: 'spark' | 'smoke' | 'fire' | 'shockwave' | 'splash';
 }
