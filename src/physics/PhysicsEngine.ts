@@ -55,6 +55,7 @@ export class PhysicsEngine {
   private suspensionOffset = 0;
   private dynPitchOffset = 0;
   private dynRollOffset = 0;
+  private takeoffRotation = 0;
   private isGrounded = true;
   private currentSurfaceHeight = 0;
   private currentSurfaceType: TelemetryData['surfaceType'] = 'ROAD';
@@ -210,6 +211,7 @@ export class PhysicsEngine {
     this.suspensionOffset = 0;
     this.dynPitchOffset = 0;
     this.dynRollOffset = 0;
+    this.takeoffRotation = 0;
     this.isGrounded = true;
 
     this.wingProgress = 0;
@@ -612,8 +614,22 @@ export class PhysicsEngine {
       return;
     }
 
-    // Smoothly align pitch & roll to terrain hill normal + dynamic suspension offsets
-    const targetPitch = plane.slopePitch + this.dynPitchOffset;
+    // Smoothly align pitch & roll to terrain hill normal + dynamic suspension + takeoff rotation
+    const speedMph = this.forwardSpeed * MPS_TO_MPH;
+    const wingEfficiency =
+      Math.pow(this.wingProgress, 1.5) *
+      (1 - 0.45 * (this.damage.leftWing + this.damage.rightWing));
+    const liftRatio = wingEfficiency * Math.pow(Math.max(0, speedMph) / 80, 2);
+
+    const wantsTakeoff =
+      this.wingProgress >= 0.88 && pitchControl > 0.1 && speedMph >= 74 && liftRatio >= 0.88;
+    if (wantsTakeoff) {
+      this.takeoffRotation = Math.min(0.26, this.takeoffRotation + 0.46 * dt);
+    } else {
+      this.takeoffRotation = Math.max(0, this.takeoffRotation - 0.85 * dt);
+    }
+
+    const targetPitch = plane.slopePitch + this.dynPitchOffset + this.takeoffRotation;
     const targetRoll = plane.slopeRoll + this.dynRollOffset;
     this.pitch = THREE.MathUtils.lerp(this.pitch, targetPitch, Math.min(1, 20 * dt));
     this.roll = THREE.MathUtils.lerp(this.roll, targetRoll, Math.min(1, 18 * dt));
@@ -642,12 +658,6 @@ export class PhysicsEngine {
     }
 
     // Update mode indicator on ground
-    const speedMph = this.forwardSpeed * MPS_TO_MPH;
-    const wingEfficiency =
-      Math.pow(this.wingProgress, 1.5) *
-      (1 - 0.45 * (this.damage.leftWing + this.damage.rightWing));
-    const liftRatio = wingEfficiency * Math.pow(Math.max(0, speedMph) / 80, 2);
-
     if (this.wingProgress > 0.02 && this.wingProgress < 0.98) {
       this.mode = 'TRANSFORMING_TO_FLIGHT';
     } else if (this.wingProgress >= 0.98 && liftRatio >= 0.95) {
@@ -656,17 +666,15 @@ export class PhysicsEngine {
       this.mode = 'DRIVING';
     }
 
-    // TAKEOFF MECHANIC
-    if (this.wingProgress >= 0.88 && pitchControl > 0.1 && speedMph >= 74 && liftRatio >= 0.88) {
-      this.pitch = THREE.MathUtils.lerp(this.pitch, plane.slopePitch + 0.24, 5.0 * dt);
-      if (this.pitch - plane.slopePitch > 0.085) {
-        this.isGrounded = false;
-        this.mode = 'AIRBORNE';
-        const climbRate = Math.max(4.5, this.forwardSpeed * Math.sin(Math.max(0.12, this.pitch)) * 1.15);
-        this.velocity.y = climbRate;
-        this.position.y += 0.35;
-        this.triggerBanner('AIRBORNE — ARROW KEYS CONTROL PITCH & BANKED FLIGHT', 'ready', 3.5);
-      }
+    // TAKEOFF MECHANIC: liftoff once aerodynamic nose rotation reaches 0.085 rad (~5 deg) above road grade!
+    if (wantsTakeoff && this.takeoffRotation >= 0.085) {
+      this.takeoffRotation = 0;
+      this.isGrounded = false;
+      this.mode = 'AIRBORNE';
+      const climbRate = Math.max(5.2, this.forwardSpeed * Math.sin(Math.max(0.14, this.pitch)) * 1.15);
+      this.velocity.y = climbRate;
+      this.position.y += 0.38;
+      this.triggerBanner('AIRBORNE — ARROW KEYS CONTROL PITCH & BANKED FLIGHT', 'ready', 3.5);
     }
   }
 
@@ -1950,9 +1958,10 @@ export class PhysicsEngine {
     this.camRoll = THREE.MathUtils.lerp(this.camRoll, targetCamRoll, 7 * dt);
     this.camera.rotation.z += this.camRoll;
 
-    const targetFov = 62 + speedRatio * 12 + (this.mode === 'EXPLODED' ? 6 : 0);
+    const portraitBoost = this.camera.aspect < 0.85 ? 10 : 0;
+    const targetFov = 62 + portraitBoost + speedRatio * 12 + (this.mode === 'EXPLODED' ? 6 : 0);
     if (Math.abs(this.camera.fov - targetFov) > 0.1) {
-      this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, 6 * dt);
+      this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, instantSnap ? 1 : 6 * dt);
       this.camera.updateProjectionMatrix();
     }
   }
