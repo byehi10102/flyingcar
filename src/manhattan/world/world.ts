@@ -75,8 +75,8 @@ export class World {
     const asphalt = makeAsphaltMaterial(); asphalt.side = THREE.DoubleSide;
     const pier = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, side: THREE.DoubleSide });
     this.mats = { bld: bm, asphalt, mark: makeMarkingMaterial(), curb, struct, water: makeWaterMaterial(), pier };
-    this.water = new THREE.Mesh(buildOceanGeometry(w), this.mats.water);
-    this.water.position.y = -0.05; this.water.frustumCulled = false; this.water.renderOrder = 2;
+    this.water = new THREE.Mesh(buildOceanGeometry(w), makeWaterMaterial({ ocean: true }));
+    this.water.position.y = -0.35; this.water.frustumCulled = false; this.water.renderOrder = 2;
     this.water.matrixAutoUpdate = false; this.water.updateMatrix();
     scene.add(this.water);
   }
