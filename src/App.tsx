@@ -66,9 +66,22 @@ function detectMobileOrTabletDevice(): boolean {
   if (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1) {
     return true;
   }
-  const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
-  const noHover = window.matchMedia?.('(hover: none)').matches ?? false;
-  return coarse && noHover;
+  // On phones & tablets the primary input mechanism is coarse (whereas touchscreen laptops
+  // report primary pointer: fine). Do not require (hover: none), as Samsung S-Pen / Android
+  // stylus devices can report hover support while still being handheld phones.
+  if (window.matchMedia?.('(pointer: coarse)').matches) {
+    return true;
+  }
+  // Catch mobile browsers with "Request Desktop Website" enabled on phone-sized screens
+  const hasTouch = navigator.maxTouchPoints > 0 || 'ontouchstart' in window;
+  const minScreenDim = Math.min(
+    window.screen?.width || window.innerWidth,
+    window.screen?.height || window.innerHeight
+  );
+  if (hasTouch && minScreenDim <= 920) {
+    return true;
+  }
+  return false;
 }
 
 export function App() {
@@ -85,6 +98,7 @@ export function App() {
     arrowLeft: false,
     arrowRight: false,
   });
+  const hasConfirmedTouchRef = useRef<boolean>(false);
   const [isMobile, setIsMobile] = useState<boolean>(() => detectMobileOrTabletDevice());
   const [telemetry, setTelemetry] = useState<TelemetryData>(INITIAL_TELEMETRY);
   const [minimap, setMinimap] = useState<MinimapData | null>(null);
@@ -98,6 +112,7 @@ export function App() {
     const hoverMq = window.matchMedia?.('(hover: none)');
 
     const syncDeviceType = () => {
+      if (hasConfirmedTouchRef.current) return;
       const detected = detectMobileOrTabletDevice();
       setIsMobile(detected);
       if (!detected) {
@@ -109,10 +124,14 @@ export function App() {
 
     const onFirstTouch = (e: PointerEvent) => {
       if (e.pointerType === 'touch') {
+        hasConfirmedTouchRef.current = true;
         setIsMobile(true);
       }
     };
-    const onTouchStart = () => setIsMobile(true);
+    const onTouchStart = () => {
+      hasConfirmedTouchRef.current = true;
+      setIsMobile(true);
+    };
 
     coarseMq?.addEventListener?.('change', syncDeviceType);
     hoverMq?.addEventListener?.('change', syncDeviceType);

@@ -4,7 +4,7 @@ import { RoadNet, CHUNK, WX0, WZ0, CNX, CNZ, chunkKey, chunkCoord, buildRoadChun
 import { buildTerrain, buildSubgrade, buildOceanGeometry, makeRoadMaskTexture, buildWaterAndPiers } from './terrain';
 import { BldgBuf } from './buf';
 import { buildNear, buildFar, newProps, pickStyle, Override } from './buildings';
-import { PropKit, PropIndex, buildChunkProps, buildTreeMeshes } from './props';
+import { PropKit, PropIndex, PropCollider, buildChunkProps, buildTreeMeshes } from './props';
 import { makeBuildingMaterial, makeAsphaltMaterial, makeMarkingMaterial, makeTerrainMaterial, makeVertexColorMaterial, makeWaterMaterial } from './materials';
 import { Collision } from './collision';
 import { resolveLandmarks, buildLandmarkMeshes, buildBridgeStructures, LandmarkInfo } from './landmarks';
@@ -12,8 +12,16 @@ import { resolveLandmarks, buildLandmarkMeshes, buildBridgeStructures, LandmarkI
 interface Chunk {
   cx: number; cz: number; key: number; mx: number; mz: number;
   far?: THREE.Group; near?: THREE.Group; farQ?: boolean; nearQ?: boolean;
+  propGrid?: Map<number, PropCollider[]>;
+  barriers?: number[];
+  barrierGrid?: Map<number, number[]>;
 }
 interface Task { gen: Generator<void, void, void>; prio: number; chunk: Chunk; kind: 'near' | 'far' }
+
+const OBS_CELL = 16;
+function obsCellKey(ix: number, iz: number): number {
+  return (ix + 2048) * 8192 + (iz + 2048);
+}
 
 export class World {
   scene: THREE.Scene;
@@ -23,6 +31,7 @@ export class World {
   chunks = new Map<number, Chunk>();
   bByChunk = new Map<number, number[]>();
   tasks: Task[] = [];
+  brokenProps: PropCollider[] = [];
   NEAR_R = 960; FAR_R = 9500;
   private lastScanX = 1e9;
   private lastScanZ = 1e9;
@@ -133,9 +142,40 @@ export class World {
     this.mesh(B.toGeometry(), this.mats.bld, g, true, true);
     for (const o of this.kit.roofMeshes(props)) g.add(o);
     yield;
-    for (const o of buildChunkProps(this.kit, this.w, this.net, this.idx, c.cx, c.cz, road, this.col)) g.add(o);
+    const propCols: PropCollider[] = [];
+    for (const o of buildChunkProps(this.kit, this.w, this.net, this.idx, c.cx, c.cz, road, this.col, propCols)) g.add(o);
     yield;
-    for (const o of buildTreeMeshes(this.kit, this.w, this.net, this.idx, c.cx, c.cz, true, this.col, road)) g.add(o);
+    for (const o of buildTreeMeshes(this.kit, this.w, this.net, this.idx, c.cx, c.cz, true, this.col, road, propCols)) g.add(o);
+
+    // Index prop & barrier colliders into 16m spatial buckets for O(1) per-frame vehicle collision
+    const pGrid = new Map<number, PropCollider[]>();
+    for (let pi = 0; pi < propCols.length; pi++) {
+      const p = propCols[pi];
+      const ck = obsCellKey(Math.floor(p.x / OBS_CELL), Math.floor(p.z / OBS_CELL));
+      let arr = pGrid.get(ck);
+      if (!arr) pGrid.set(ck, (arr = []));
+      arr.push(p);
+    }
+    const bGrid = new Map<number, number[]>();
+    const bars = road.barriers;
+    for (let bi = 0; bi < bars.length; bi += 10) {
+      const x0b = Math.floor(Math.min(bars[bi], bars[bi + 4]) / OBS_CELL);
+      const x1b = Math.floor(Math.max(bars[bi], bars[bi + 4]) / OBS_CELL);
+      const z0b = Math.floor(Math.min(bars[bi + 1], bars[bi + 5]) / OBS_CELL);
+      const z1b = Math.floor(Math.max(bars[bi + 1], bars[bi + 5]) / OBS_CELL);
+      for (let ix = x0b; ix <= x1b; ix++) {
+        for (let iz = z0b; iz <= z1b; iz++) {
+          const ck = obsCellKey(ix, iz);
+          let arr = bGrid.get(ck);
+          if (!arr) bGrid.set(ck, (arr = []));
+          arr.push(bi);
+        }
+      }
+    }
+    c.propGrid = pGrid;
+    c.barriers = bars;
+    c.barrierGrid = bGrid;
+
     g.matrixAutoUpdate = false;
     this.scene.add(g);
     c.near = g;
@@ -164,7 +204,15 @@ export class World {
         if (wantNear && !c.near && !c.nearQ) { c.nearQ = true; this.tasks.push({ gen: this.buildNearChunk(c), prio: d - 100000, chunk: c, kind: 'near' }); }
         if (!wantNear && !c.far && !c.farQ && d < this.FAR_R) { c.farQ = true; this.tasks.push({ gen: this.buildFarChunk(c), prio: d, chunk: c, kind: 'far' }); }
         if (c.near && !keepNear) {
-          if (c.far) { this.dispose(c.near); c.near = undefined; c.nearQ = false; c.far.visible = true; }
+          if (c.far) {
+            this.dispose(c.near);
+            c.near = undefined;
+            c.nearQ = false;
+            c.propGrid = undefined;
+            c.barriers = undefined;
+            c.barrierGrid = undefined;
+            c.far.visible = true;
+          }
           else if (!c.farQ) { c.farQ = true; this.tasks.push({ gen: this.buildFarChunk(c), prio: d - 50000, chunk: c, kind: 'far' }); }
         }
         if (c.near) near++;
@@ -194,4 +242,85 @@ export class World {
   groundHeight(x: number, z: number, py: number, above = 2.2) { return this.net.surface(x, z, py, above); }
   terrainY(x: number, z: number) { return demAt(this.w, x, z) + 0.15; }
   styleOf(i: number) { return pickStyle(this.w, i, this.overrides.get(i)); }
+
+  queryObstaclesNear(
+    x: number,
+    z: number,
+    outProps: PropCollider[],
+    outBarriers: Array<{ arr: number[]; idx: number }>,
+  ) {
+    outProps.length = 0;
+    outBarriers.length = 0;
+    const [cx0, cz0] = chunkCoord(x - 18, z - 18);
+    const [cx1, cz1] = chunkCoord(x + 18, z + 18);
+    const ixC = Math.floor(x / OBS_CELL);
+    const izC = Math.floor(z / OBS_CELL);
+    for (let cx = cx0; cx <= cx1; cx++) {
+      for (let cz = cz0; cz <= cz1; cz++) {
+        const c = this.chunks.get(chunkKey(cx, cz));
+        if (!c || !c.near) continue;
+        for (let dx = -1; dx <= 1; dx++) {
+          for (let dz = -1; dz <= 1; dz++) {
+            const ck = obsCellKey(ixC + dx, izC + dz);
+            const pa = c.propGrid?.get(ck);
+            if (pa) {
+              for (let i = 0; i < pa.length; i++) {
+                if (!pa[i].broken) outProps.push(pa[i]);
+              }
+            }
+            const ba = c.barrierGrid?.get(ck);
+            if (ba && c.barriers) {
+              for (let i = 0; i < ba.length; i++) {
+                const idx = ba[i];
+                let dup = false;
+                for (let j = 0; j < outBarriers.length; j++) {
+                  if (outBarriers[j].arr === c.barriers && outBarriers[j].idx === idx) { dup = true; break; }
+                }
+                if (!dup) outBarriers.push({ arr: c.barriers, idx });
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  breakProp(p: PropCollider) {
+    if (p.broken) return;
+    p.broken = true;
+    if (p.peer) p.peer.broken = true;
+    if (p.mesh) {
+      const arr = p.mesh.instanceMatrix.array as Float32Array;
+      arr.fill(0, p.instanceId * 16, p.instanceId * 16 + 16);
+      p.mesh.instanceMatrix.needsUpdate = true;
+    }
+    if (p.mesh2 && p.instanceId2 !== undefined) {
+      const arr2 = p.mesh2.instanceMatrix.array as Float32Array;
+      arr2.fill(0, p.instanceId2 * 16, p.instanceId2 * 16 + 16);
+      p.mesh2.instanceMatrix.needsUpdate = true;
+    }
+    this.brokenProps.push(p);
+  }
+
+  resetBrokenProps() {
+    for (const p of this.brokenProps) {
+      p.broken = false;
+      if (p.peer) p.peer.broken = false;
+      if (p.mesh && p.origMatrix) {
+        const arr = p.mesh.instanceMatrix.array as Float32Array;
+        if (p.instanceId * 16 + 16 <= arr.length) {
+          arr.set(p.origMatrix, p.instanceId * 16);
+          p.mesh.instanceMatrix.needsUpdate = true;
+        }
+      }
+      if (p.mesh2 && p.origMatrix2 && p.instanceId2 !== undefined) {
+        const arr2 = p.mesh2.instanceMatrix.array as Float32Array;
+        if (p.instanceId2 * 16 + 16 <= arr2.length) {
+          arr2.set(p.origMatrix2, p.instanceId2 * 16);
+          p.mesh2.instanceMatrix.needsUpdate = true;
+        }
+      }
+    }
+    this.brokenProps.length = 0;
+  }
 }

@@ -525,10 +525,26 @@ export class RoadNet {
         const dx = bx - ax, dz = bz - az, L2 = dx * dx + dz * dz || 1;
         let t = ((x - ax) * dx + (z - az) * dz) / L2; t = Math.max(0, Math.min(1, t));
         const d = Math.hypot(x - ax - t * dx, z - az - t * dz);
-        if (d > this.half[r] + 0.2) continue;
+        if (d > this.half[r] + 0.35) continue;
         const fl = w.rFlags[r];
-        const y = (fl & 12) ? this.y[s + i] + (this.y[s + i + 1] - this.y[s + i]) * t : demAt(w, ax + t * dx, az + t * dz);
+        const y = (fl & 12) ? this.y[s + i] + (this.y[s + i + 1] - this.y[s + i]) * t + 0.02 : terrain + 0.022;
         if (y <= py + above && y > best) { best = y; bestRoad = r; bestSeg = i; }
+      }
+    }
+    if (best <= -1e8) {
+      const [cx, cz] = chunkCoord(x, z);
+      const jl = this.junctionsByChunk.get(chunkKey(cx, cz));
+      if (jl) {
+        for (const jk of jl) {
+          const J = this.junctions.get(jk);
+          if (!J || Math.hypot(x - J.x, z - J.z) > J.radius + 1.2) continue;
+          const y = terrain + 0.022;
+          if (y <= py + above && y > best) {
+            best = y;
+            bestRoad = J.ends[0]?.way ?? 0;
+            bestSeg = 0;
+          }
+        }
       }
     }
     if (best > -1e8) return { y: best, road: bestRoad, seg: bestSeg };
@@ -560,6 +576,7 @@ export interface RoadChunkOut {
   manholes: number[]; // x,y,z
   lamps: number[];    // x,y,z,rot  (street lights placed along sidewalks)
   signalSites: number[];
+  barriers: number[]; // ax,az,ay,ayt,bx,bz,by,byt,nxw,nzw (10 floats per roadside/bridge barrier segment)
   segCount: number;
 }
 
@@ -609,7 +626,7 @@ export function* buildRoadChunk(net: RoadNet, cx: number, cz: number, near: bool
   const road = new GBuf(), marks = new GBuf(), curbs = new GBuf(), struct = new GBuf();
   const x0 = WX0 + cx * CHUNK, z0 = WZ0 + cz * CHUNK;
   const mask = near ? new Uint8Array(MASK_RES * MASK_RES) : null;
-  const out: RoadChunkOut = { road, marks, curbs, struct, mask, maskRes: MASK_RES, manholes: [], lamps: [], signalSites: [], segCount: 0 };
+  const out: RoadChunkOut = { road, marks, curbs, struct, mask, maskRes: MASK_RES, manholes: [], lamps: [], signalSites: [], barriers: [], segCount: 0 };
   const key = chunkKey(cx, cz);
   const list = net.segsByChunk.get(key) || [];
   const FAR_DROP = near ? 0 : -0.04; // far roads sit cleanly above far terrain (-0.22) without deep horizon seams
@@ -818,6 +835,9 @@ export function* buildRoadChunk(net: RoadNet, cx: number, cz: number, near: bool
         if (pa && !overlapsOtherRoad((pa[0] + cur[0]) * 0.5, (pa[1] + cur[1]) * 0.5, (pa[6] + cur[6]) * 0.5, r, 0.12)) {
           const col: [number, number, number] = bridge || cls <= 2 ? [0.4, 0.4, 0.39] : CONC;
           const nxw = -cur[4], nzw = -cur[5]; // wall faces the road
+          if (near && barrierH > 0) {
+            out.barriers.push(pa[0], pa[1], pa[6], pa[3], cur[0], cur[1], cur[6], cur[3], nxw, nzw);
+          }
           const v0 = curbs.vert(pa[0], pa[2], pa[1], nxw, 0, nzw, col[0] * 0.9, col[1] * 0.9, col[2] * 0.9);
           const v1 = curbs.vert(cur[0], cur[2], cur[1], nxw, 0, nzw, col[0] * 0.9, col[1] * 0.9, col[2] * 0.9);
           const v2 = curbs.vert(cur[0], cur[3], cur[1], nxw, 0, nzw, col[0] * 0.9, col[1] * 0.9, col[2] * 0.9);

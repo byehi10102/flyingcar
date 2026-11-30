@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { TelemetryData } from '../types/game';
 import { WorldData, loadWorld, landAt } from '../manhattan/world/data';
 import { World } from '../manhattan/world/world';
+import { PropCollider } from '../manhattan/world/props';
 import { G } from '../manhattan/world/materials';
 import { hoodAt } from '../manhattan/world/hoods';
 
@@ -105,6 +106,23 @@ export class ManhattanCity {
 
   public inside(x: number, z: number, y: number): boolean {
     return this.inner.col.inside(x, z, y);
+  }
+
+  public queryObstaclesNear(
+    x: number,
+    z: number,
+    outProps: PropCollider[],
+    outBarriers: Array<{ arr: number[]; idx: number }>,
+  ): void {
+    this.inner.queryObstaclesNear(x, z, outProps, outBarriers);
+  }
+
+  public breakProp(p: PropCollider): void {
+    this.inner.breakProp(p);
+  }
+
+  public resetBrokenProps(): void {
+    this.inner.resetBrokenProps();
   }
 
   /** Spawn on the closest real street to Times Square, aligned with traffic. */
