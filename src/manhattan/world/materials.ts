@@ -197,8 +197,6 @@ export function makeAsphaltMaterial(): THREE.MeshStandardMaterial {
             vec2 lp = fract(p/6.5);
             float patchR = step(0.86, hc)*step(0.15,lp.x)*step(lp.x,0.85)*step(0.2,lp.y)*step(lp.y,0.7);
             tone *= 1.0 - 0.12*patchR*(0.5+0.5*h21(cell+3.0))*fade;
-            float crack = 1.0 - smoothstep(0.0, 0.018, abs(vnoise(p*1.3+vec2(n1*3.0))-0.5));
-            tone *= 1.0 - 0.2*crack*fade*step(0.55, n1);
           }
           diffuseColor.rgb *= tone;
         }`);

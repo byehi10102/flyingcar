@@ -10,6 +10,7 @@ const nkey = (x: number, z: number) => (Math.round(x * 10) + 100000) * 400000 + 
 export const SIDEWALK = 0.22;
 const SIDEWALK_BORDER_W = 1.65;
 const MASK_SIDEWALK_PAD = 0.78;
+const SIDEWALK_SURFACE_LIFT = 0.03;
 const isRealTunnel = (w: WorldData, r: number): boolean =>
   (w.rFlags[r] & 8) !== 0 && (w.rLayer[r] < 0 || w.rCls[r] <= 1);
 
@@ -849,20 +850,20 @@ export function* buildRoadChunk(net: RoadNet, cx: number, cz: number, near: bool
           }
           const v0 = curbs.vert(pa[0], pa[2], pa[1], nxw, 0, nzw, riserCol[0], riserCol[1], riserCol[2]);
           const v1 = curbs.vert(cur[0], cur[2], cur[1], nxw, 0, nzw, riserCol[0], riserCol[1], riserCol[2]);
-          const v2 = curbs.vert(cur[0], cur[3] + 0.004, cur[1], nxw, 0, nzw, riserCol[0], riserCol[1], riserCol[2]);
-          const v3 = curbs.vert(pa[0], pa[3] + 0.004, pa[1], nxw, 0, nzw, riserCol[0], riserCol[1], riserCol[2]);
+          const v2 = curbs.vert(cur[0], cur[3] + SIDEWALK_SURFACE_LIFT, cur[1], nxw, 0, nzw, riserCol[0], riserCol[1], riserCol[2]);
+          const v3 = curbs.vert(pa[0], pa[3] + SIDEWALK_SURFACE_LIFT, pa[1], nxw, 0, nzw, riserCol[0], riserCol[1], riserCol[2]);
           if (sgn > 0) { curbs.tri(v0, v2, v1); curbs.tri(v0, v3, v2); } else { curbs.tri(v0, v1, v2); curbs.tri(v0, v2, v3); }
 
           // Razor-straight 1.65m elevated sidewalk border slab (completely covers the uRoad terrain discard boundary)
           const tw = isBarrier ? 0.45 : SIDEWALK_BORDER_W;
           const ox0 = pa[0] + pa[4] * tw, oz0 = pa[1] + pa[5] * tw;
           const ox1 = cur[0] + cur[4] * tw, oz1 = cur[1] + cur[5] * tw;
-          const oy0 = isBarrier ? pa[3] + 0.004 : groundY(ox0, oz0) + SIDEWALK + 0.004;
-          const oy1 = isBarrier ? cur[3] + 0.004 : groundY(ox1, oz1) + SIDEWALK + 0.004;
+          const oy0 = isBarrier ? pa[3] + SIDEWALK_SURFACE_LIFT : groundY(ox0, oz0) + SIDEWALK + SIDEWALK_SURFACE_LIFT;
+          const oy1 = isBarrier ? cur[3] + SIDEWALK_SURFACE_LIFT : groundY(ox1, oz1) + SIDEWALK + SIDEWALK_SURFACE_LIFT;
           const innerCol: [number, number, number] = isBarrier ? [0.46, 0.46, 0.62] : [0.50, 0.62, 0.47];
           const outerCol: [number, number, number] = isBarrier ? [0.46, 0.46, 0.62] : [0.50, 0.49, 0.47];
-          const t0 = curbs.vert(pa[0], pa[3] + 0.004, pa[1], 0, 1, 0, innerCol[0], innerCol[1], innerCol[2]);
-          const t1 = curbs.vert(cur[0], cur[3] + 0.004, cur[1], 0, 1, 0, innerCol[0], innerCol[1], innerCol[2]);
+          const t0 = curbs.vert(pa[0], pa[3] + SIDEWALK_SURFACE_LIFT, pa[1], 0, 1, 0, innerCol[0], innerCol[1], innerCol[2]);
+          const t1 = curbs.vert(cur[0], cur[3] + SIDEWALK_SURFACE_LIFT, cur[1], 0, 1, 0, innerCol[0], innerCol[1], innerCol[2]);
           const t2 = curbs.vert(ox1, oy1, oz1, 0, 1, 0, outerCol[0], outerCol[1], outerCol[2]);
           const t3 = curbs.vert(ox0, oy0, oz0, 0, 1, 0, outerCol[0], outerCol[1], outerCol[2]);
           if (sgn > 0) { curbs.tri(t0, t3, t2); curbs.tri(t0, t2, t1); } else { curbs.tri(t0, t1, t2); curbs.tri(t0, t2, t3); }
@@ -1141,8 +1142,8 @@ export function* buildRoadChunk(net: RoadNet, cx: number, cz: number, near: bool
         }
         if (overlapsOtherRoad((ax2 + bx2) * 0.5, (az2 + bz2) * 0.5, (ya + yb) * 0.5, -1, 0.04)) continue;
         const yBotA = ya - 1.4, yBotB = yb - 1.4;
-        const yTopA = ya + SIDEWALK + 0.004;
-        const yTopB = yb + SIDEWALK + 0.004;
+        const yTopA = ya + SIDEWALK + SIDEWALK_SURFACE_LIFT;
+        const yTopB = yb + SIDEWALK + SIDEWALK_SURFACE_LIFT;
         const v0 = curbs.vert(ax2, yBotA, az2, -dxo, 0, -dzo, riserCol[0], riserCol[1], riserCol[2]);
         const v1 = curbs.vert(bx2, yBotB, bz2, -dxo, 0, -dzo, riserCol[0], riserCol[1], riserCol[2]);
         const v2 = curbs.vert(bx2, yTopB, bz2, -dxo, 0, -dzo, riserCol[0], riserCol[1], riserCol[2]);
@@ -1151,8 +1152,8 @@ export function* buildRoadChunk(net: RoadNet, cx: number, cz: number, near: bool
         const tw = SIDEWALK_BORDER_W;
         const oxA = ax2 + dxo * tw, ozA = az2 + dzo * tw;
         const oxB = bx2 + dxo * tw, ozB = bz2 + dzo * tw;
-        const oyA = groundY(oxA, ozA) + SIDEWALK + 0.004;
-        const oyB = groundY(oxB, ozB) + SIDEWALK + 0.004;
+        const oyA = groundY(oxA, ozA) + SIDEWALK + SIDEWALK_SURFACE_LIFT;
+        const oyB = groundY(oxB, ozB) + SIDEWALK + SIDEWALK_SURFACE_LIFT;
         const t0 = curbs.vert(ax2, yTopA, az2, 0, 1, 0, innerCol[0], innerCol[1], innerCol[2]);
         const t1 = curbs.vert(bx2, yTopB, bz2, 0, 1, 0, innerCol[0], innerCol[1], innerCol[2]);
         const t2 = curbs.vert(oxB, oyB, ozB, 0, 1, 0, outerCol[0], outerCol[1], outerCol[2]);

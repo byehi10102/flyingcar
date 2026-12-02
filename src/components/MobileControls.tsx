@@ -96,11 +96,10 @@ const DualAxisJoystick: React.FC<DualAxisPadProps> = ({
       const { x: cx, y: cy, maxR } = centerRef.current;
       const rawX = clientX - cx;
       const rawY = clientY - cy;
-      const dist = Math.hypot(rawX, rawY);
-      const clampedDist = Math.min(dist, maxR);
-      const scale = dist > 1e-4 ? clampedDist / dist : 0;
-      const dx = rawX * scale;
-      const dy = rawY * scale;
+      const horizontal = Math.abs(rawX) >= Math.abs(rawY);
+      const magnitude = Math.min(horizontal ? Math.abs(rawX) : Math.abs(rawY), maxR);
+      const dx = horizontal ? Math.sign(rawX) * magnitude : 0;
+      const dy = horizontal ? 0 : Math.sign(rawY) * magnitude;
 
       applyPuckOffset(dx, dy, true);
 
