@@ -193,10 +193,6 @@ export function makeAsphaltMaterial(): THREE.MeshStandardMaterial {
           if (fade > 0.005) {
             float n2 = vnoise(p*2.1), n3 = vnoise(p*11.0);
             tone += (0.1*n2 + 0.1*n3)*fade;
-            vec2 cell = floor(p/6.5); float hc = h21(cell);
-            vec2 lp = fract(p/6.5);
-            float patchR = step(0.86, hc)*step(0.15,lp.x)*step(lp.x,0.85)*step(0.2,lp.y)*step(lp.y,0.7);
-            tone *= 1.0 - 0.12*patchR*(0.5+0.5*h21(cell+3.0))*fade;
           }
           diffuseColor.rgb *= tone;
         }`);
