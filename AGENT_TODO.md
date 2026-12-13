@@ -23,6 +23,13 @@
 - [x] Dev-only `window.__dbg` teleport/camera hook for visual verification (excluded from production)
 - [x] `tsc --noEmit` + `vite build` pass after cleanup
 
+### Sidewalk ground model overhaul (every-street audit, 2026-12)
+- [x] Diagnosis: bumpy sidewalks = old `groundRoadY` winner-takes-all flip at `half+4` (hard road→DEM crease, 239k creases/2,023 streets); sidewalks climbing facades = DEM-vs-deck disagreement up to 21.8 m (relief, wrong-street latches on Audubon/expressway, 1st Ave/ramp, W 155th dup ways)
+- [x] New `groundRoadY` two-pass: reference street = nearest fronting candidate (within `half+6`) that never floats >6 m above local DEM (cut roads keep their ground, viaduct ramps can't front a sidewalk); ref-dominance boost; falloff `[half+6, half+14]`; DEM mix only when street coverage <1; prism outer now owner-flush (`wallSide`), outer wall extends down to terrain (cut walls never float the prism)
+- [x] Terrain mesh, normals, `surface()` off-road fallback, portal-wall tops all read `groundRoadY` (+`SIDEWALK` where a surface is implied); prop/landmark bases use `net.groundRoadY(...) + SIDEWALK`
+- [x] Verification: `tests/sidewalk-audit.mjs` (2,533 streets/39,436 segs, `AUDIT_MODE=old` replays the pre-fix rule) — visible-band steps >0.5 m down ~28×, band-vs-street p90 1.70→0.48 m, seam >0.5 m 3,764→3,436, big lateral steps >2 m 28,408→13,040; cross-sections in `tests/sidewalk-cross-sections.png`; `road-network`/`roads`/`signals`/`city-roads-audit` tests + `vite build` pass
+- [x] Residual (data conflicts, not model bugs): duplicate ways with 7.4 m height offsets (W 155th), elevated-surface ramps where DEM sits below the ramp (Battery portal, Henry Hudson), Tudor City cliff — terrain now walls at the band edge instead of tilting the sidewalk
+
 ### Known shortcuts / follow-ups
 - Tunnel ceilings are not modeled in physics (`ceilingY` always null).
 - Piers are visual; driving off a pier edge counts as water.

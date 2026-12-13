@@ -104,7 +104,9 @@ export function buildTerrain(w: WorldData, net: RoadNet, cx: number, cz: number,
     if (L) any = true;
     pos[o * 3] = x; pos[o * 3 + 2] = z;
     pos[o * 3 + 1] = L ? h + SIDEWALK + drop : -4.0;
-    const hx = demAt(w, x + 4, z) - demAt(w, x - 4, z), hz = demAt(w, x, z + 4) - demAt(w, x, z - 4);
+    // Lighting normals must come from the same height function as the vertices (groundRoadY):
+    // DEM-gradient normals made a geometrically flat sidewalk shade like rolling terrain.
+    const hx = net.groundRoadY(x + 4, z) - net.groundRoadY(x - 4, z), hz = net.groundRoadY(x, z + 4) - net.groundRoadY(x, z - 4);
     const nl = Math.hypot(hx / 8, 1, hz / 8);
     nrm[o * 3] = -hx / 8 / nl; nrm[o * 3 + 1] = 1 / nl; nrm[o * 3 + 2] = -hz / 8 / nl;
   }
