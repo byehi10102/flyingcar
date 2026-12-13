@@ -131,6 +131,10 @@ export function App() {
     physicsRef.current?.resetToSpawn();
   }, []);
 
+  const handleRepairVehicle = useCallback(() => {
+    physicsRef.current?.repairInPlace();
+  }, []);
+
   useEffect(() => {
     const container = mountRef.current;
     if (!container) return;
@@ -229,10 +233,21 @@ export function App() {
       const supercar = new SupercarModel(textures);
       scene.add(supercar.root);
 
-      // 5. Initialize Physics Engine (same controls: WASD / Space / F / R / arrows)
+      // 5. Initialize Physics Engine (WASD / Space / F / Q / R / arrows)
       const physics = new PhysicsEngine(supercar, cityWorld, scene, camera);
       physicsRef.current = physics;
       setMinimap(cityWorld.minimap);
+
+      // Link the extra-PointLight shader variant now, behind the loading screen.
+      // Without this the first explosion relinks every city material and freezes
+      // the frame for ~1.7s on some drivers.
+      scene.add(physics.explosionLight);
+      await renderer.compileAsync(scene, camera);
+      scene.remove(physics.explosionLight);
+      if (disposed) {
+        renderer.dispose();
+        return;
+      }
       setLoading(null);
 
       // Dev-only inspection hook for visual verification (not in production build)
@@ -253,6 +268,22 @@ export function App() {
             physics.debugCamera = false;
           },
           g: (x: number, z: number) => cityWorld.groundAt(x, z, 800).height,
+          THREE,
+          renderer,
+          scene,
+          camera,
+          world: cityWorld,
+          physics,
+          perf: () => ({
+            calls: renderer.info.render.calls,
+            triangles: renderer.info.render.triangles,
+            programs: renderer.info.programs?.length ?? 0,
+            objects: (() => {
+              let n = 0;
+              scene.traverse(() => n++);
+              return n;
+            })(),
+          }),
         };
       }
 
@@ -311,6 +342,11 @@ export function App() {
           case 'KeyR':
             if (!e.repeat) {
               physics.resetToSpawn();
+            }
+            break;
+          case 'KeyQ':
+            if (!e.repeat) {
+              physics.repairInPlace();
             }
             break;
         }
@@ -456,6 +492,7 @@ export function App() {
         isMobile={isMobile}
         onToggleWings={handleToggleWings}
         onResetVehicle={handleResetVehicle}
+        onRepairVehicle={handleRepairVehicle}
       />
 
       {/* Auto-detected Mobile/Tablet Controls: Left WASD + Green Transform, Right Blue Brake + Arrows */}

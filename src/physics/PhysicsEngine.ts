@@ -75,10 +75,15 @@ export class PhysicsEngine {
   private isSinking = false;
   private sinkTimer = 0;
   private sinkBubbleTimer = 0;
+  private underwater = false;
+  private sinkFloor: THREE.Mesh | null = null;
+  private readonly skyBackground: THREE.Scene['background'];
+  private readonly skyFog: THREE.Scene['fog'];
 
   private explosionTimer = 0;
   private explosionCoreAngVel = new THREE.Vector3();
-  private explosionLight: THREE.PointLight | null = null;
+  // Public so the renderer can pre-link the extra-light shader variant while loading.
+  public readonly explosionLight: THREE.PointLight;
 
   // Cooldowns & scratch arrays for obstacle collisions
   private barrierHitCooldown = 0;
@@ -124,6 +129,13 @@ export class PhysicsEngine {
     this.world = world;
     this.scene = scene;
     this.camera = camera;
+    this.skyBackground = scene.background;
+    this.skyFog = scene.fog;
+    // The explosion flash is a PointLight, but a light that is always in the scene
+    // costs ~2fps on every fragment. Keep it detached and let App.tsx link the
+    // extra-light shader variant during loading so the first blast doesn't relink
+    // the whole city (~1.7s freeze).
+    this.explosionLight = new THREE.PointLight(0xff6a00, 0, 72, 1.6);
     this.resetToSpawn();
   }
 
@@ -161,7 +173,7 @@ export class PhysicsEngine {
     if (this.mode === 'EXPLODED' || this.isSinking) return;
 
     if (this.damage.leftWing >= 0.85 || this.damage.rightWing >= 0.85) {
-      this.triggerBanner('WING ACTUATORS JAMMED — PRESS [R] TO REPAIR', 'danger', 3.2);
+      this.triggerBanner('WING ACTUATORS JAMMED — PRESS [Q] TO REPAIR', 'danger', 3.2);
       return;
     }
 
@@ -179,9 +191,23 @@ export class PhysicsEngine {
   /**
    * Instant Reset ('R' key or automatic post-explosion / post-ocean-sink respawn)
    */
-  public resetToSpawn(customBanner?: string) {
-    const sp = this.world.spawn;
-    this.world.resetBrokenProps();
+  public resetToSpawn(customBanner?: string, keepPosition = false) {
+    const sp = keepPosition
+      ? { x: this.position.x, y: this.position.y, z: this.position.z, heading: this.heading }
+      : this.world.spawn;
+    if (!keepPosition) this.world.resetBrokenProps();
+
+    if (this.sinkFloor) {
+      this.scene.remove(this.sinkFloor);
+      this.sinkFloor.geometry.dispose();
+      (this.sinkFloor.material as THREE.Material).dispose();
+      this.sinkFloor = null;
+    }
+    if (this.underwater) {
+      this.scene.background = this.skyBackground;
+      this.scene.fog = this.skyFog;
+      this.underwater = false;
+    }
 
     this.isSinking = false;
     this.sinkTimer = 0;
@@ -191,10 +217,8 @@ export class PhysicsEngine {
     this.barrierHitCooldown = 0;
     this.propHitCooldown = 0;
 
-    if (this.explosionLight) {
-      this.scene.remove(this.explosionLight);
-      this.explosionLight = null;
-    }
+    this.scene.remove(this.explosionLight);
+    this.explosionLight.intensity = 0;
 
     this.position.set(sp.x, sp.y, sp.z);
     this.velocity.set(0, 0, 0);
@@ -262,6 +286,14 @@ export class PhysicsEngine {
     );
   }
 
+  public repairInPlace() {
+    if (this.isSinking || this.world.groundAt(this.position.x, this.position.z, this.position.y + 3).type === 'WATER') {
+      this.triggerBanner('CANNOT REPAIR IN WATER — PRESS [R] TO RESET', 'warning', 3.2);
+      return;
+    }
+    this.resetToSpawn('VEHICLE REPAIRED IN PLACE', true);
+  }
+
   /**
    * Evaluates the ground/elevated/rooftop surface height beneath (x, y, z)
    */
@@ -325,12 +357,13 @@ export class PhysicsEngine {
     const WB_R = 1.52;
     const TRK = 0.97;
 
-    const hFL = clampCorner(this.evaluateSurfaceBeneath(x + fx * WB_F - rx * TRK, y + 1.0, z + fz * WB_F - rz * TRK));
-    const hFR = clampCorner(this.evaluateSurfaceBeneath(x + fx * WB_F + rx * TRK, y + 1.0, z + fz * WB_F + rz * TRK));
-    const hRL = clampCorner(this.evaluateSurfaceBeneath(x - fx * WB_R - rx * TRK, y + 1.0, z - fz * WB_R - rz * TRK));
-    const hRR = clampCorner(this.evaluateSurfaceBeneath(x - fx * WB_R + rx * TRK, y + 1.0, z - fz * WB_R + rz * TRK));
-    const hNose = clampCorner(this.evaluateSurfaceBeneath(x + fx * 2.25, y + 1.0, z + fz * 2.25));
-    const hTail = clampCorner(this.evaluateSurfaceBeneath(x - fx * 2.18, y + 1.0, z - fz * 2.18));
+    // Wheels follow the center deck, not a nearby overhead ramp reached by the query allowance.
+    const hFL = clampCorner(this.evaluateSurfaceBeneath(x + fx * WB_F - rx * TRK, hC, z + fz * WB_F - rz * TRK));
+    const hFR = clampCorner(this.evaluateSurfaceBeneath(x + fx * WB_F + rx * TRK, hC, z + fz * WB_F + rz * TRK));
+    const hRL = clampCorner(this.evaluateSurfaceBeneath(x - fx * WB_R - rx * TRK, hC, z - fz * WB_R - rz * TRK));
+    const hRR = clampCorner(this.evaluateSurfaceBeneath(x - fx * WB_R + rx * TRK, hC, z - fz * WB_R + rz * TRK));
+    const hNose = clampCorner(this.evaluateSurfaceBeneath(x + fx * 2.25, hC, z + fz * 2.25));
+    const hTail = clampCorner(this.evaluateSurfaceBeneath(x - fx * 2.18, hC, z - fz * 2.18));
 
     const hFront = 0.5 * (hFL + hFR);
     const hRear = 0.5 * (hRL + hRR);
@@ -895,8 +928,8 @@ export class PhysicsEngine {
     this.position.z += this.velocity.z * dt;
 
     const sinkSpeed = 1.65 + this.sinkTimer * 0.72;
-    this.velocity.y = -sinkSpeed;
-    this.position.y -= sinkSpeed * dt;
+    this.velocity.y = this.position.y > -22 ? -sinkSpeed : 0;
+    this.position.y = Math.max(-22, this.position.y - sinkSpeed * dt);
 
     this.pitch = THREE.MathUtils.lerp(this.pitch, -0.44, 2.1 * dt);
     this.roll = THREE.MathUtils.lerp(this.roll, 0.24, 1.7 * dt);
@@ -912,11 +945,11 @@ export class PhysicsEngine {
           opacity: 0.78,
         });
         const m = new THREE.Mesh(this.splashGeo, mat);
-        m.position.set(
-          this.position.x + (Math.random() - 0.5) * 2.1,
-          Math.max(this.position.y + 0.5, -0.08),
-          this.position.z + (Math.random() - 0.5) * 2.4
-        );
+         m.position.set(
+           this.position.x + (Math.random() - 0.5) * 2.1,
+           this.position.y + 0.5 + Math.random() * 0.7,
+           this.position.z + (Math.random() - 0.5) * 2.4
+         );
         this.scene.add(m);
         this.particles.push({
           mesh: m,
@@ -933,7 +966,21 @@ export class PhysicsEngine {
       }
     }
 
-    if (this.sinkTimer >= 3.0) {
+    if (!this.underwater && this.position.y < -2.5) {
+      this.scene.background = new THREE.Color(0x062d43);
+      this.scene.fog = new THREE.FogExp2(0x0b4156, 0.035);
+      const floor = new THREE.Mesh(
+        new THREE.CircleGeometry(32, 32),
+        new THREE.MeshStandardMaterial({ color: 0x183d45, roughness: 1, metalness: 0 })
+      );
+      floor.rotation.x = -Math.PI / 2;
+      floor.position.set(this.position.x, -22, this.position.z);
+      this.scene.add(floor);
+      this.sinkFloor = floor;
+      this.underwater = true;
+    }
+
+    if (this.sinkTimer >= 6.6) {
       this.resetToSpawn('VEHICLE RECOVERED FROM OCEAN — SYSTEMS RESTORED');
     }
   }
@@ -1319,7 +1366,7 @@ export class PhysicsEngine {
       this.triggerExplosion();
     } else {
       this.triggerBanner(
-        severity > 40 ? `${bannerText} — PRESS [R] TO REPAIR` : bannerText,
+        severity > 40 ? `${bannerText} — PRESS [Q] TO REPAIR` : bannerText,
         severity > 40 ? 'danger' : 'warning',
         3.2
       );
@@ -1472,10 +1519,7 @@ export class PhysicsEngine {
     }
 
     // Dynamic fiery orange PointLight illuminating nearby Manhattan buildings & street!
-    if (!this.explosionLight) {
-      this.explosionLight = new THREE.PointLight(0xff6a00, 32, 72, 1.6);
-      this.scene.add(this.explosionLight);
-    }
+    if (!this.explosionLight.parent) this.scene.add(this.explosionLight);
     this.explosionLight.position.set(this.position.x, this.position.y + 2.4, this.position.z);
 
     // Massive Multi-Stage Fireball + Dual Expanding Shockwaves + Golden Ember Shower!
@@ -1902,8 +1946,8 @@ export class PhysicsEngine {
     );
 
     if (this.isSinking) {
-      // Keep camera above the river waves watching the vehicle sink beneath the surface
-      desiredCamPos.y = Math.max(desiredCamPos.y, 2.85);
+      // Follow the car below the surface so the underwater sink and seabed remain visible.
+      desiredCamPos.y = this.position.y + 2.55;
     } else {
       const camSurf = this.evaluateSurfaceBeneath(desiredCamPos.x, desiredCamPos.y + 1.5, desiredCamPos.z);
       if (desiredCamPos.y < camSurf.height + 1.25) {

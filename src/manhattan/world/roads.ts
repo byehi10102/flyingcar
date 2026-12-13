@@ -37,12 +37,12 @@ export function carriageWidth(cls: number, flags: number, lanes: number, wtag: n
   if (wtag >= 4 && wtag <= 34 && cls <= 8) return wtag;
   let w = 8;
   switch (cls) {
-    case 0: case 2: w = (lanes || (oneway ? 3 : 6)) * 3.6 + 2.6; if (!oneway && lanes === 0) w = 15; break;
-    case 1: w = lanes > 1 ? lanes * 3.4 + 2 : 6.6; break;
+    case 0: case 2: w = (lanes || (oneway ? 3 : 6)) * 3.3 + 1.4; if (!oneway && lanes === 0) w = 15; break;
+    case 1: w = (lanes || 1) * 3.4 + 1.2; break;
     case 3: w = oneway ? (lanes ? lanes * 3.2 + 2.8 : 13.5) : (lanes ? Math.max(lanes, 2) * 3.1 + 4 : 15.5); break;
     case 4: w = oneway ? (lanes ? lanes * 3.1 + 2.4 : 11.5) : (lanes ? Math.max(lanes, 2) * 3.0 + 4 : 13.5); break;
-    case 5: w = oneway ? 10 : 12.5; break;
-    case 6: w = oneway ? 8.8 : 10.4; break;
+    case 5: w = lanes ? Math.max(oneway ? 1 : 2, lanes) * 3.1 + 2.4 : oneway ? 10 : 12.5; break;
+    case 6: w = lanes ? Math.max(oneway ? 1 : 2, lanes) * 3.1 + 2.4 : oneway ? 8.8 : 10.4; break;
     case 7: w = 5.4; break;
     case 8: w = 4.8; break;
     case 9: w = 2.8; break;
@@ -50,6 +50,18 @@ export function carriageWidth(cls: number, flags: number, lanes: number, wtag: n
     default: w = 2;
   }
   return Math.max(3.2, Math.min(27, w));
+}
+
+/** Lane tags describe travel lanes, not parking bays or shoulders. */
+export function laneLayout(cls: number, flags: number, lanes: number, width: number) {
+  const oneway = (flags & 1) !== 0;
+  const margin = cls <= 2 ? 1.6 : 0.8;
+  const parkingStreet = cls >= 3 && cls <= 6 && (flags & 12) === 0;
+  const inferredParking = parkingStreet && width >= 8.5;
+  const usable = width - (inferredParking ? 4.8 : margin);
+  const count = Math.max(oneway ? 1 : 2, Math.min(lanes || Math.round(usable / 3.2), Math.floor((width - margin) / 2.8)));
+  const parking = parkingStreet && width - count * 3 >= 4.8;
+  return { count, parking, travel: width - (parking ? 4.8 : margin) };
 }
 
 export interface SegRef { way: number; i: number }
@@ -65,9 +77,98 @@ function splitMissingCrossings(w: WorldData) {
   if (splitWorlds.has(w)) return;
   splitWorlds.add(w);
 
+  // Closed service-area outlines are polygons, not centerlines for lanes and curbs.
+  for (let r = 0; r < w.nR; r++) {
+    if (w.rCls[r] !== 7 || w.rName[r] || (w.rFlags[r] & 13)) continue;
+    const s = w.rStart[r], n = w.rN[r], end = s + n - 1;
+    if (n < 4 || Math.hypot(w.rPts[s * 2] - w.rPts[end * 2], w.rPts[s * 2 + 1] - w.rPts[end * 2 + 1]) > 0.2) continue;
+    let area = 0, perimeter = 0;
+    for (let k = s + 1; k <= end; k++) {
+      const ax = w.rPts[(k - 1) * 2], az = w.rPts[(k - 1) * 2 + 1], bx = w.rPts[k * 2], bz = w.rPts[k * 2 + 1];
+      area += ax * bz - bx * az; perimeter += Math.hypot(bx - ax, bz - az);
+    }
+    if (Math.abs(area) / Math.max(1, perimeter) < 8) w.rCls[r] = 8;
+  }
+
+  // Duplicate bridge ways sharing both ends otherwise create overlapping decks and conflicting rails.
+  const bridgeWays = new Map<string, number>();
+  const surfaceWays = new Set<string>();
+  const wayEnds = (r: number) => {
+    const s = w.rStart[r], end = s + w.rN[r] - 1;
+    return `${w.rLayer[r]}:${nkey(w.rPts[s * 2], w.rPts[s * 2 + 1])}:${nkey(w.rPts[end * 2], w.rPts[end * 2 + 1])}`;
+  };
+  for (let r = 0; r < w.nR; r++) if (w.rCls[r] <= 6 && (w.rFlags[r] & 12) === 0) surfaceWays.add(wayEnds(r));
+  for (let r = 0; r < w.nR; r++) {
+    // A redundant bicycle spur beside the same through street is a path, not a second car lane.
+    if (w.rCls[r] === 7 && (w.rFlags[r] & 16) && !w.rLanes[r] && !w.rName[r] && surfaceWays.has(wayEnds(r))) w.rCls[r] = 10;
+    if (!(w.rFlags[r] & 4) || w.rCls[r] > 7 || !w.rName[r]) continue;
+    const s = w.rStart[r], end = s + w.rN[r] - 1;
+    const key = `${w.rName[r]}:${w.rLayer[r]}:${nkey(w.rPts[s * 2], w.rPts[s * 2 + 1])}:${nkey(w.rPts[end * 2], w.rPts[end * 2 + 1])}`;
+    const other = bridgeWays.get(key);
+    if (other === undefined) { bridgeWays.set(key, r); continue; }
+    if ((w.rFlags[r] & 1) !== (w.rFlags[other] & 1)) continue;
+    const os = w.rStart[other], on = w.rN[other];
+    let parallel = true;
+    for (let k = 0; k < w.rN[r] && parallel; k++) {
+      const x = w.rPts[(s + k) * 2], z = w.rPts[(s + k) * 2 + 1];
+      let distance = Infinity;
+      for (let j = 0; j + 1 < on; j++) {
+        const ax = w.rPts[(os + j) * 2], az = w.rPts[(os + j) * 2 + 1];
+        const dx = w.rPts[(os + j + 1) * 2] - ax, dz = w.rPts[(os + j + 1) * 2 + 1] - az;
+        const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1)));
+        distance = Math.min(distance, Math.hypot(x - ax - dx * t, z - az - dz * t));
+      }
+      parallel = distance < 14;
+    }
+    if (!parallel) continue;
+    const keep = w.rN[r] > w.rN[other] ? r : other, hide = keep === r ? other : r;
+    w.rLanes[keep] = Math.min(6, (w.rLanes[keep] || 1) + (w.rLanes[hide] || 1));
+    w.rWidthTag[keep] = 0;
+    w.rCls[hide] = 11;
+    bridgeWays.set(key, keep);
+  }
+
+  // Sparse source ways need interior samples for portal ramps and lane-width tapers.
+  const uses = new Map<number, number>();
+  for (let r = 0; r < w.nR; r++) if (w.rCls[r] <= 7) for (let k = 0; k < w.rN[r]; k++) {
+    const p = w.rStart[r] + k, key = nkey(w.rPts[p * 2], w.rPts[p * 2 + 1]);
+    uses.set(key, (uses.get(key) ?? 0) + 1);
+  }
+  const sampled: number[] = [], starts = new Uint32Array(w.nR), counts = new Uint16Array(w.nR);
+  for (let r = 0; r < w.nR; r++) {
+    const s = w.rStart[r], n = w.rN[r];
+    starts[r] = sampled.length / 2;
+    for (let k = 0; k < n; k++) {
+      const ax = w.rPts[(s + k) * 2], az = w.rPts[(s + k) * 2 + 1];
+      if (k > 0 && k + 1 < n && w.rCls[r] <= 7 && uses.get(nkey(ax, az)) === 1) {
+        const ux = ax - w.rPts[(s + k - 1) * 2], uz = az - w.rPts[(s + k - 1) * 2 + 1];
+        const vx = w.rPts[(s + k + 1) * 2] - ax, vz = w.rPts[(s + k + 1) * 2 + 1] - az;
+        const ul = Math.hypot(ux, uz), vl = Math.hypot(vx, vz);
+        if (ul > 0.1 && vl > 0.1 && (ux * vx + uz * vz) / (ul * vl) < -0.5) {
+          // Round isolated hairpins instead of extruding a full-width sideways miter spike.
+          const trim = Math.min(8, ul * 0.4, vl * 0.4);
+          const bx = ax - ux / ul * trim, bz = az - uz / ul * trim;
+          const cx = ax + vx / vl * trim, cz = az + vz / vl * trim;
+          for (let j = 0; j <= 8; j++) {
+            const t = j / 8, u = 1 - t;
+            sampled.push(u * u * bx + 2 * u * t * ax + t * t * cx, u * u * bz + 2 * u * t * az + t * t * cz);
+          }
+          continue;
+        }
+      }
+      sampled.push(ax, az);
+      if (k + 1 >= n || w.rCls[r] > 7 || (w.rCls[r] > 1 && (w.rFlags[r] & 12) === 0)) continue;
+      const dx = w.rPts[(s + k + 1) * 2] - ax, dz = w.rPts[(s + k + 1) * 2 + 1] - az;
+      const steps = Math.ceil(Math.hypot(dx, dz) / 16);
+      for (let j = 1; j < steps; j++) sampled.push(ax + dx * j / steps, az + dz * j / steps);
+    }
+    counts[r] = sampled.length / 2 - starts[r];
+  }
+  w.rStart = starts; w.rN = counts; w.rPts = new Float32Array(sampled);
+
   const eligible = (r: number) => {
     const cls = w.rCls[r], fl = w.rFlags[r];
-    return cls >= 2 && cls <= 7 && (fl & 12) === 0 && w.rLayer[r] === 0 && w.rN[r] >= 2;
+    return cls <= 7 && (fl & 12) === 0 && w.rLayer[r] === 0 && w.rN[r] >= 2;
   };
 
   const pts = w.rPts;
@@ -115,6 +216,7 @@ function splitMissingCrossings(w: WorldData) {
   const seenPair = new Set<number>();
   for (let rA = 0; rA < w.nR; rA++) {
     if (!eligible(rA)) continue;
+    if (w.rCls[rA] <= 1) continue; // Highways only gain verified touching endpoint connections below.
     const sA = w.rStart[rA], nA = w.rN[rA];
     for (let iA = 0; iA + 1 < nA; iA++) {
       const pkA = rA * 65536 + iA;
@@ -130,7 +232,7 @@ function splitMissingCrossings(w: WorldData) {
         if (!bucket) continue;
         for (const pkB of bucket) {
           const rB = Math.floor(pkB / 65536);
-          if (rB <= rA || seenPair.has(pkB)) continue;
+          if (rB <= rA || w.rCls[rB] <= 1 || seenPair.has(pkB)) continue;
           seenPair.add(pkB);
           const iB = pkB % 65536, sB = w.rStart[rB];
           const b0x = pts[(sB + iB) * 2], b0z = pts[(sB + iB) * 2 + 1];
@@ -183,7 +285,7 @@ function splitMissingCrossings(w: WorldData) {
         if (t * LB <= 1.1 || (1 - t) * LB <= 1.1) continue;
         const qx = b0x + t * dbx, qz = b0z + t * dbz;
         const dist = Math.hypot(px - qx, pz - qz);
-        if (dist > 1.65) continue;
+        if (dist > (w.rCls[rA] <= 1 || w.rCls[rB] <= 1 ? 0.35 : 1.65)) continue;
         if (dist <= 0.35) {
           addSplit(pkB, t, px, pz);
         } else if (!snappedNodes.has(nk)) {
@@ -247,6 +349,11 @@ export class RoadNet {
   carved: Uint8Array;    // 1 if way is carved into terrain (at-grade vehicle road or tunnel)
   tunnelDepth: Float32Array; // per point
   lidWays: Uint8Array;
+  pointHalf: Float32Array;
+  pointLanes: Float32Array;
+  pointTravel: Float32Array;
+  grade: Float32Array;
+  markArc: Float32Array;
 
   constructor(w: WorldData) {
     splitMissingCrossings(w);
@@ -256,12 +363,16 @@ export class RoadNet {
     this.y = new Float32Array(w.rPts.length / 2); this.arc = new Float32Array(w.rPts.length / 2);
     this.bridgeBig = new Int8Array(nR).fill(-1);
     this.carved = new Uint8Array(nR); this.tunnelDepth = new Float32Array(w.rPts.length / 2); this.lidWays = new Uint8Array(nR);
+    this.pointHalf = new Float32Array(this.y.length); this.pointLanes = new Float32Array(this.y.length);
+    this.pointTravel = new Float32Array(this.y.length); this.grade = new Float32Array(this.y.length);
+    this.markArc = new Float32Array(this.y.length);
     const present = new Map<number, number>();
     const pts = w.rPts;
     const bridgeAdj = new Map<number, { nk: number; len: number }[]>();
     for (let r = 0; r < nR; r++) {
       const cls = w.rCls[r], fl = w.rFlags[r];
-      this.width[r] = carriageWidth(cls, fl, w.rLanes[r], w.rWidthTag[r]); this.half[r] = this.width[r] / 2;
+      const width = carriageWidth(cls, fl, w.rLanes[r], w.rWidthTag[r]);
+      this.width[r] = width; this.half[r] = width / 2;
       const s = w.rStart[r], n = w.rN[r];
       let a = 0;
       for (let k = 0; k < n; k++) { if (k > 0) a += Math.hypot(pts[(s + k) * 2] - pts[(s + k - 1) * 2], pts[(s + k) * 2 + 1] - pts[(s + k - 1) * 2 + 1]); this.arc[s + k] = a; }
@@ -335,7 +446,7 @@ export class RoadNet {
           this.y[s + k] = H + lift * f;
           if (sd > 0 && cls >= 8) this.y[s + k] = Math.max(this.y[s + k], 1.8);
         } else if (tunnel && cls <= 7) {
-          const depth = 5.0;
+          const depth = 6.2;
           let f = 1;
           const rl = 55;
           if (e0 & 1) f = Math.min(f, smooth(0, rl, this.arc[s + k]));
@@ -368,6 +479,14 @@ export class RoadNet {
         const nk0 = nkey(pts[s * 2], pts[s * 2 + 1]), nk1 = nkey(pts[(s + n - 1) * 2], pts[(s + n - 1) * 2 + 1]);
         const t0 = !((present.get(nk0) || 0) & 1) ? nodeY.get(`${nk0}:${lay}`) : undefined;
         const t1 = !((present.get(nk1) || 0) & 1) ? nodeY.get(`${nk1}:${lay}`) : undefined;
+        const dangling0 = !((present.get(nk0) || 0) & 1) && (bridgeAdj.get(nk0)?.length || 0) === 1;
+        const dangling1 = !((present.get(nk1) || 0) & 1) && (bridgeAdj.get(nk1)?.length || 0) === 1;
+        const level = t0 && t0.prio >= 100 && dangling1 ? t0.y : t1 && t1.prio >= 100 && dangling0 ? t1.y : null;
+        // Cropped bridge stubs stay with their parent deck instead of diving toward the generic ramp height.
+        if (this.bridgeBig[r] < 0 && level !== null) {
+          for (let k = 0; k < n; k++) this.y[s + k] = level;
+          continue;
+        }
         const dy0 = t0 ? t0.y - this.y[s] : 0, dy1 = t1 ? t1.y - this.y[s + n - 1] : 0;
         if (Math.abs(dy0) < 0.02 && Math.abs(dy1) < 0.02) continue;
         const bL = Math.max(30, Math.min(120, tot));
@@ -377,8 +496,317 @@ export class RoadNet {
         }
       }
     }
+    this.limitBridgeGrades(present);
+    this.smoothSurfaceConnections();
     this.buildJunctions();
+    this.buildContinuations();
+    this.buildGrades();
     this.indexSegments();
+  }
+
+  halfAt(r: number, i: number, t: number): number {
+    const s = this.w.rStart[r] + i;
+    return this.pointHalf[s] + (this.pointHalf[s + 1] - this.pointHalf[s]) * t;
+  }
+
+  private buildContinuations() {
+    const w = this.w, pts = w.rPts;
+    this.twoWayNode.clear();
+    const nodes = new Map<number, { r: number; k: number; dir: number }[]>();
+    for (let r = 0; r < w.nR; r++) {
+      if (w.rCls[r] > 7) continue;
+      const s = w.rStart[r], n = w.rN[r];
+      for (let k = 0; k < n; k++) {
+        const key = nkey(pts[(s + k) * 2], pts[(s + k) * 2 + 1]);
+        let list = nodes.get(key); if (!list) nodes.set(key, (list = []));
+        if (k > 0) list.push({ r, k, dir: -1 });
+        if (k < n - 1) list.push({ r, k, dir: 1 });
+      }
+    }
+    nodes.forEach((ends, key) => {
+      if (ends.length !== 2) return;
+      const [a, b] = ends;
+      if (a.r === b.r || (w.rFlags[a.r] & 1) !== (w.rFlags[b.r] & 1)) return;
+      if ((w.rFlags[a.r] & 1) && a.dir === b.dir) return;
+      const sa = w.rStart[a.r], sb = w.rStart[b.r];
+      if (Math.abs(this.y[sa + a.k] - this.y[sb + b.k]) > 0.3) return;
+      const direction = (e: typeof a, s: number) => {
+        const dx = pts[(s + e.k + e.dir) * 2] - pts[(s + e.k) * 2];
+        const dz = pts[(s + e.k + e.dir) * 2 + 1] - pts[(s + e.k) * 2 + 1];
+        const l = Math.hypot(dx, dz) || 1;
+        return [dx / l, dz / l];
+      };
+      const da = direction(a, sa), db = direction(b, sb);
+      if (da[0] * db[0] + da[1] * db[1] > -0.7) return;
+      this.twoWayNode.set(key, [a.r, da[0], da[1], b.r, db[0], db[1]]);
+    });
+    for (let r = 0; r < w.nR; r++) {
+      const s = w.rStart[r], n = w.rN[r];
+      if (n < 2) continue;
+      const lanes = laneLayout(w.rCls[r], w.rFlags[r], w.rLanes[r], this.width[r]).count;
+      const travel = laneLayout(w.rCls[r], w.rFlags[r], w.rLanes[r], this.width[r]).travel;
+      const endpoint = (k: number) => {
+        const tw = this.twoWayNode.get(nkey(pts[(s + k) * 2], pts[(s + k) * 2 + 1]));
+        const other = tw ? (tw[0] === r ? tw[3] : tw[0]) : r;
+        return {
+          half: (this.half[r] + this.half[other]) / 2,
+          lanes: Math.min(lanes, laneLayout(w.rCls[other], w.rFlags[other], w.rLanes[other], this.width[other]).count),
+          travel: (travel + laneLayout(w.rCls[other], w.rFlags[other], w.rLanes[other], this.width[other]).travel) / 2,
+        };
+      };
+      const start = endpoint(0), end = endpoint(n - 1);
+      const total = this.arc[s + n - 1], taper = Math.min(45, total / 2);
+      for (let k = 0; k < n; k++) {
+        const a = taper > 0 ? 1 - smooth(0, taper, this.arc[s + k]) : 0;
+        const b = taper > 0 ? 1 - smooth(0, taper, total - this.arc[s + k]) : 0;
+        this.pointHalf[s + k] = this.half[r] + (start.half - this.half[r]) * a + (end.half - this.half[r]) * b;
+        this.pointLanes[s + k] = lanes + (start.lanes - lanes) * a + (end.lanes - lanes) * b;
+        this.pointTravel[s + k] = travel + (start.travel - travel) * a + (end.travel - travel) * b;
+      }
+    }
+    // Carry dash phase across source-way boundaries, including surface-to-bridge joins.
+    const offsets = new Map<number, number>();
+    const links = new Map<number, { other: number; delta: number }[]>();
+    for (const [key, tw] of this.twoWayNode) {
+      const [a, , , b] = tw, sa = w.rStart[a], sb = w.rStart[b];
+      const ka = nkey(pts[sa * 2], pts[sa * 2 + 1]) === key ? 0 : w.rN[a] - 1;
+      const kb = nkey(pts[sb * 2], pts[sb * 2 + 1]) === key ? 0 : w.rN[b] - 1;
+      for (const [from, other, delta] of [[a, b, this.arc[sa + ka] - this.arc[sb + kb]], [b, a, this.arc[sb + kb] - this.arc[sa + ka]]]) {
+        let list = links.get(from); if (!list) links.set(from, (list = []));
+        list.push({ other, delta });
+      }
+    }
+    for (let r = 0; r < w.nR; r++) {
+      if (offsets.has(r)) continue;
+      offsets.set(r, 0);
+      const queue = [r];
+      for (let j = 0; j < queue.length; j++) for (const link of links.get(queue[j]) ?? []) {
+        if (offsets.has(link.other)) continue;
+        offsets.set(link.other, offsets.get(queue[j])! + link.delta); queue.push(link.other);
+      }
+    }
+    for (let r = 0; r < w.nR; r++) for (let k = 0; k < w.rN[r]; k++) {
+      const p = w.rStart[r] + k;
+      this.markArc[p] = this.arc[p] + (offsets.get(r) ?? 0);
+    }
+  }
+
+  /** Visible/effective deck height, interpolated along a bridge segment. */
+  deckAt(r: number, i: number, t: number, x: number, z: number): number {
+    const s = this.w.rStart[r];
+    void x; void z;
+    const a = s + i, b = a + 1, length = this.arc[b] - this.arc[a];
+    const t2 = t * t, t3 = t2 * t;
+    return (2 * t3 - 3 * t2 + 1) * this.y[a] + (t3 - 2 * t2 + t) * length * this.grade[a]
+      + (-2 * t3 + 3 * t2) * this.y[b] + (t3 - t2) * length * this.grade[b];
+  }
+
+  private buildGrades() {
+    const w = this.w;
+    const mean = (a: number, b: number) => a * b > 0 ? 2 * a * b / (a + b) : 0;
+    for (let r = 0; r < w.nR; r++) {
+      const s = w.rStart[r], n = w.rN[r];
+      for (let k = 0; k < n; k++) {
+        const p = s + k;
+        const a = k > 0 ? (this.y[p] - this.y[p - 1]) / (this.arc[p] - this.arc[p - 1] || 1) : null;
+        const b = k + 1 < n ? (this.y[p + 1] - this.y[p]) / (this.arc[p + 1] - this.arc[p] || 1) : null;
+        this.grade[p] = a === null ? b ?? 0 : b === null ? a : mean(a, b);
+      }
+    }
+    for (const [key, tw] of this.twoWayNode) {
+      const [a, , , b] = tw, sa = w.rStart[a], sb = w.rStart[b];
+      const ka = nkey(w.rPts[sa * 2], w.rPts[sa * 2 + 1]) === key ? 0 : w.rN[a] - 1;
+      const kb = nkey(w.rPts[sb * 2], w.rPts[sb * 2 + 1]) === key ? 0 : w.rN[b] - 1;
+      const sign = (ka === 0) === (kb === 0) ? -1 : 1;
+      const grade = mean(this.grade[sa + ka], this.grade[sb + kb] * sign);
+      this.grade[sa + ka] = grade; this.grade[sb + kb] = grade * sign;
+    }
+  }
+
+  groundRoadY(x: number, z: number): number {
+    const w = this.w, pts = w.rPts;
+    const q = this.qGrid.get((Math.floor(x / 24) + 1000) * 4096 + Math.floor(z / 24) + 1000);
+    let nearest = Infinity, height = demAt(w, x, z);
+    for (const pk of q ?? []) {
+      const r = Math.floor(pk / 65536), i = pk % 65536;
+      if (w.rCls[r] > 7 || (w.rFlags[r] & 4) || isRealTunnel(w, r)) continue;
+      const s = w.rStart[r] + i, ax = pts[s * 2], az = pts[s * 2 + 1];
+      const dx = pts[(s + 1) * 2] - ax, dz = pts[(s + 1) * 2 + 1] - az;
+      const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1)));
+      const distance = Math.hypot(x - ax - dx * t, z - az - dz * t);
+      if (distance >= nearest || distance > this.halfAt(r, i, t) + 4) continue;
+      nearest = distance; height = this.deckAt(r, i, t, x, z);
+    }
+    return height;
+  }
+
+  /** Surface streets share smoothed junction heights with bridge approaches. */
+  private smoothSurfaceConnections() {
+    const w = this.w, pts = w.rPts;
+    const groundNodes = new Set<number>();
+    for (let r = 0; r < w.nR; r++) if (w.rCls[r] <= 7 && (w.rFlags[r] & 12) === 0) {
+      for (let k = 0; k < w.rN[r]; k++) {
+        const p = w.rStart[r] + k; groundNodes.add(nkey(pts[p * 2], pts[p * 2 + 1]));
+      }
+    }
+    const ids = new Map<string, number>(), heights: number[] = [], targets: number[] = [], weights: number[] = [];
+    const clearance: number[] = [];
+    const buildings = new Map<number, number[]>();
+    for (let b = 0; b < w.nB; b++) {
+      if (w.bH[b] > 18) continue;
+      for (let gx = Math.floor(w.bBB[b * 4] / 48); gx <= Math.floor(w.bBB[b * 4 + 2] / 48); gx++) {
+        for (let gz = Math.floor(w.bBB[b * 4 + 1] / 48); gz <= Math.floor(w.bBB[b * 4 + 3] / 48); gz++) {
+          const key = (gx + 1000) * 4096 + gz + 1000;
+          let list = buildings.get(key); if (!list) buildings.set(key, (list = [])); list.push(b);
+        }
+      }
+    }
+    const refs: number[][] = [], edges: { a: number; b: number; len: number; grade: number }[] = [];
+    for (let r = 0; r < w.nR; r++) {
+      if (w.rCls[r] > 7 || isRealTunnel(w, r)) continue;
+      const s = w.rStart[r], n = w.rN[r], bridge = !!(w.rFlags[r] & 4);
+      let previous = -1;
+      for (let k = 0; k < n; k++) {
+        const p = s + k, nk = nkey(pts[p * 2], pts[p * 2 + 1]);
+        const atGrade = !bridge || (k === 0 || k === n - 1) && groundNodes.has(nk);
+        // Layer tags change along real ramps; a shared endpoint is a connection, not an overpass.
+        const key = `${nk}:${atGrade ? 0 : k === 0 || k === n - 1 ? 'end' : Math.max(1, w.rLayer[r])}`;
+        let id = ids.get(key);
+        if (id === undefined) {
+          id = heights.length; ids.set(key, id); heights.push(this.y[p]); targets.push(this.y[p]);
+          weights.push(atGrade ? 0.008 : 0.001); refs.push([]);
+          clearance.push(-Infinity);
+        }
+        refs[id].push(p);
+        if (bridge) {
+          const x = pts[p * 2], z = pts[p * 2 + 1];
+          const list = buildings.get((Math.floor(x / 48) + 1000) * 4096 + Math.floor(z / 48) + 1000) ?? [];
+          for (const b of list) {
+            if (x < w.bBB[b * 4] - this.half[r] || x > w.bBB[b * 4 + 2] + this.half[r] || z < w.bBB[b * 4 + 1] - this.half[r] || z > w.bBB[b * 4 + 3] + this.half[r]) continue;
+            const bs = w.bStart[b], bn = w.bN[b], ring = w.bPts.subarray(bs * 2, (bs + bn) * 2);
+            let distance = pointInRing(x, z, ring) ? 0 : Infinity;
+            for (let j = 0; j < bn; j++) {
+              const next = (j + 1) % bn, ax = ring[j * 2], az = ring[j * 2 + 1];
+              const dx = ring[next * 2] - ax, dz = ring[next * 2 + 1] - az;
+              const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1)));
+              distance = Math.min(distance, Math.hypot(x - ax - t * dx, z - az - t * dz));
+            }
+            if (distance > this.half[r] + 1.5) continue;
+            let base = Infinity;
+            for (let j = 0; j < bn; j++) base = Math.min(base, demAt(w, ring[j * 2], ring[j * 2 + 1]));
+            // Keep viaducts above low buildings imported beneath their road corridor.
+            clearance[id] = Math.max(clearance[id], base + w.bH[b] + 3);
+          }
+        }
+        if (previous >= 0 && previous !== id) edges.push({ a: previous, b: id, len: Math.max(0.1, this.arc[p] - this.arc[p - 1]), grade: bridge ? 0.10 : 0.12 });
+        previous = id;
+      }
+    }
+    const sums = new Float64Array(heights.length), totals = new Float64Array(heights.length);
+    for (let pass = 0; pass < 120; pass++) {
+      for (let i = 0; i < heights.length; i++) { sums[i] = targets[i] * weights[i]; totals[i] = weights[i]; }
+      for (const e of edges) {
+        const weight = 1 / e.len;
+        sums[e.a] += heights[e.b] * weight; totals[e.a] += weight;
+        sums[e.b] += heights[e.a] * weight; totals[e.b] += weight;
+      }
+      for (let i = 0; i < heights.length; i++) heights[i] = Math.max(clearance[i], sums[i] / totals[i]);
+    }
+    // Soft anchors let short approach ramps settle instead of preserving impossible fixed-end grades.
+    for (let pass = 0; pass < 1000; pass++) {
+      let excessMax = 0;
+      for (const e of edges) {
+        const diff = heights[e.b] - heights[e.a], excess = Math.abs(diff) - e.grade * e.len;
+        if (excess <= 0.00001) continue;
+        const correction = Math.sign(diff) * excess / 2;
+        heights[e.a] = Math.max(clearance[e.a], heights[e.a] + correction);
+        heights[e.b] = Math.max(clearance[e.b], heights[e.b] - correction);
+        excessMax = Math.max(excessMax, excess);
+      }
+      if (excessMax < 0.0001) break;
+    }
+    for (let i = 0; i < refs.length; i++) for (const p of refs[i]) this.y[p] = heights[i];
+  }
+
+  /**
+   * Cap grade on linked bridge decks. At-grade junction nodes stay fixed; bridge
+   * nodes relax toward their neighbors; fixed source endpoints can still force steep ramps.
+   */
+  private limitBridgeGrades(present: Map<number, number>) {
+    const w = this.w, pts = w.rPts;
+    const nodes = new Map<number, { y: number; fixed: boolean; pts: number[] }>();
+    const edges: { a: number; b: number; len: number }[] = [];
+    const keyOf = (r: number, k: number) => {
+      const nk = nkey(pts[(w.rStart[r] + k) * 2], pts[(w.rStart[r] + k) * 2 + 1]);
+      return nk * 8 + Math.max(1, w.rLayer[r]);
+    };
+    for (let r = 0; r < w.nR; r++) {
+      if (!(w.rFlags[r] & 4) || w.rCls[r] > 7) continue;
+      const s = w.rStart[r], n = w.rN[r];
+      for (let k = 0; k < n; k++) {
+        const key = keyOf(r, k), idx = s + k;
+        let node = nodes.get(key);
+        if (!node) nodes.set(key, (node = { y: this.y[idx], fixed: false, pts: [] }));
+        node.pts.push(idx);
+        if ((k === 0 || k === n - 1) && (present.get(nkey(pts[idx * 2], pts[idx * 2 + 1])) || 0) & 1) {
+          node.fixed = true;
+          node.y = demAt(w, pts[idx * 2], pts[idx * 2 + 1]);
+        }
+      }
+      for (let i = 0; i + 1 < n; i++) {
+        const a = keyOf(r, i), b = keyOf(r, i + 1);
+        edges.push({ a, b, len: this.arc[s + i + 1] - this.arc[s + i] });
+      }
+    }
+    // Relax DEM noise before limiting grades; bridge decks are engineered profiles, not terrain ribbons.
+    const targets = new Map<number, number>();
+    nodes.forEach((node, key) => targets.set(key, node.y));
+    const neighbors = new Map<number, { key: number; len: number }[]>();
+    for (const e of edges) {
+      for (const [a, b] of [[e.a, e.b], [e.b, e.a]]) {
+        let list = neighbors.get(a); if (!list) neighbors.set(a, (list = []));
+        list.push({ key: b, len: Math.max(1, e.len) });
+      }
+    }
+    for (let pass = 0; pass < 160; pass++) {
+      const next = new Map<number, number>();
+      nodes.forEach((node, key) => {
+        if (node.fixed) return;
+        const list = neighbors.get(key) ?? [];
+        let sum = targets.get(key)! * 0.001, weight = 0.001;
+        for (const e of list) { sum += nodes.get(e.key)!.y / e.len; weight += 1 / e.len; }
+        next.set(key, sum / weight);
+      });
+      next.forEach((y, key) => { nodes.get(key)!.y = y; });
+    }
+    const MAX_GRADE = 0.10;
+    for (let iter = 0; iter < 300; iter++) {
+      let changed = false;
+      for (const e of edges) {
+        const a = nodes.get(e.a)!, b = nodes.get(e.b)!;
+        if (a.y > b.y + MAX_GRADE * e.len) {
+          const excess = a.y - b.y - MAX_GRADE * e.len;
+          if (a.fixed && b.fixed) continue;
+          if (a.fixed) b.y += excess;
+          else if (b.fixed) a.y -= excess;
+          else { a.y -= excess / 2; b.y += excess / 2; }
+          changed = true;
+        } else if (b.y > a.y + MAX_GRADE * e.len) {
+          const excess = b.y - a.y - MAX_GRADE * e.len;
+          if (a.fixed && b.fixed) continue;
+          if (b.fixed) a.y += excess;
+          else if (a.fixed) b.y -= excess;
+          else { b.y -= excess / 2; a.y += excess / 2; }
+          changed = true;
+        }
+      }
+      if (!changed) break;
+    }
+    nodes.forEach((node) => {
+      for (const idx of node.pts) {
+        this.y[idx] = node.y;
+      }
+    });
   }
 
   isDrawn(r: number): boolean {
@@ -403,20 +831,6 @@ export class RoadNet {
       }
     }
     acc.forEach((list, key) => {
-      if (list.length === 4) {
-        const r0 = Math.floor(list[0] / 65536), k0 = list[0] % 65536, d0 = list[1];
-        const r1 = Math.floor(list[2] / 65536), k1 = list[2] % 65536, d1 = list[3];
-        if (r0 !== r1 && this.carved[r0] && this.carved[r1] && Math.abs(this.half[r0] - this.half[r1]) < 0.35) {
-          const x = pts[(w.rStart[r0] + k0) * 2], z = pts[(w.rStart[r0] + k0) * 2 + 1];
-          const nx0 = pts[(w.rStart[r0] + k0 + d0) * 2] - x, nz0 = pts[(w.rStart[r0] + k0 + d0) * 2 + 1] - z;
-          const nx1 = pts[(w.rStart[r1] + k1 + d1) * 2] - x, nz1 = pts[(w.rStart[r1] + k1 + d1) * 2 + 1] - z;
-          const L0 = Math.hypot(nx0, nz0), L1 = Math.hypot(nx1, nz1);
-          if (L0 > 0.05 && L1 > 0.05 && (nx0 * nx1 + nz0 * nz1) / (L0 * L1) < -0.7) {
-            this.twoWayNode.set(key, [r0, nx0 / L0, nz0 / L0, r1, nx1 / L1, nz1 / L1]);
-          }
-        }
-        return;
-      }
       if (list.length < 6) return; // < 3 ends
       const first = list[0];
       const r0 = Math.floor(first / 65536), k0 = first % 65536;
@@ -520,6 +934,7 @@ export class RoadNet {
     const w = this.w, pts = w.rPts;
     const q = this.qGrid.get((Math.floor(x / 24) + 1000) * 4096 + (Math.floor(z / 24) + 1000));
     let best = -1e9, bestRoad = -1, bestSeg = -1;
+    let bestDistance = Infinity;
     const terrain = demAt(w, x, z);
     if (q) {
       for (const p of q) {
@@ -530,11 +945,12 @@ export class RoadNet {
         const dx = bx - ax, dz = bz - az, L2 = dx * dx + dz * dz || 1;
         let t = ((x - ax) * dx + (z - az) * dz) / L2; t = Math.max(0, Math.min(1, t));
         const d = Math.hypot(x - ax - t * dx, z - az - t * dz);
-        if (d > this.half[r] + 0.08) continue;
-        const fl = w.rFlags[r];
-        const elevatedOrTunnel = (fl & 4) !== 0 || isRealTunnel(w, r);
-        const y = elevatedOrTunnel ? this.y[s + i] + (this.y[s + i + 1] - this.y[s + i]) * t + 0.02 : terrain + 0.022;
-        if (y <= py + above && y > best) { best = y; bestRoad = r; bestSeg = i; }
+        if (d > this.halfAt(r, i, t) + 0.08) continue;
+        const y = this.deckAt(r, i, t, x, z) + 0.022;
+        const distance = Math.abs(y - py);
+        if (y <= py + above && (distance < bestDistance - 0.001 || Math.abs(distance - bestDistance) <= 0.001 && y > best)) {
+          best = y; bestRoad = r; bestSeg = i; bestDistance = distance;
+        }
       }
     }
     if (best <= -1e8) {
@@ -544,7 +960,7 @@ export class RoadNet {
         for (const jk of jl) {
           const J = this.junctions.get(jk);
           if (!J || Math.hypot(x - J.x, z - J.z) > J.radius + 1.2) continue;
-          const y = terrain + 0.022;
+          const y = this.groundRoadY(x, z) + 0.022;
           if (y <= py + above && y > best) {
             best = y;
             bestRoad = J.ends[0]?.way ?? 0;
@@ -628,13 +1044,12 @@ function strip(
   wid: number,
   yyFn: (sPos: number, px: number, pz: number) => number,
   c: [number, number, number],
+  point?: (sPos: number, off: number) => [number, number],
 ) {
   const nx = -dz, nz = dx, hw = wid / 2;
-  const x0 = ax + dx * s0 + nx * off, z0 = az + dz * s0 + nz * off, x1 = ax + dx * s1 + nx * off, z1 = az + dz * s1 + nz * off;
-  const ax0 = x0 - nx * hw, az0 = z0 - nz * hw;
-  const bx0 = x0 + nx * hw, bz0 = z0 + nz * hw;
-  const cx1 = x1 + nx * hw, cz1 = z1 + nz * hw;
-  const dx1 = x1 - nx * hw, dz1 = z1 - nz * hw;
+  const at = point ?? ((sPos: number, lateral: number): [number, number] => [ax + dx * sPos + nx * lateral, az + dz * sPos + nz * lateral]);
+  const [ax0, az0] = at(s0, off - hw), [bx0, bz0] = at(s0, off + hw);
+  const [cx1, cz1] = at(s1, off + hw), [dx1, dz1] = at(s1, off - hw);
   const a = G.vert(ax0, yyFn(s0, ax0, az0), az0, 0, 1, 0, c[0], c[1], c[2]);
   const b = G.vert(bx0, yyFn(s0, bx0, bz0), bz0, 0, 1, 0, c[0], c[1], c[2]);
   const cc = G.vert(cx1, yyFn(s1, cx1, cz1), cz1, 0, 1, 0, c[0], c[1], c[2]);
@@ -653,7 +1068,7 @@ export function* buildRoadChunk(net: RoadNet, cx: number, cz: number, near: bool
   const FAR_DROP = near ? 0 : -0.04; // far roads sit cleanly above far terrain (-0.22) without deep horizon seams
   let counter = 0;
 
-  const groundY = (x: number, z: number) => demAt(w, x, z);
+  const groundY = (x: number, z: number) => net.groundRoadY(x, z);
   const terrainInfo = (px: number, pz: number): { minY: number; landSurfY: number } => {
     const st = 8;
     const fx = (px - WX0) / st, fz = (pz - WZ0) / st;
@@ -670,7 +1085,45 @@ export function* buildRoadChunk(net: RoadNet, cx: number, cz: number, near: bool
     const landBilin = (h00 * (1 - tx) + h10 * tx) * (1 - tz) + (h01 * (1 - tx) + h11 * tx) * tz;
     return { minY: Math.min(bilin, y00, y10, y01, y11), landSurfY: (l00 && l10 && l01 && l11) ? bilin : landBilin };
   };
-  const overlapsOtherRoad = (px: number, pz: number, py: number, selfWay: number, pad = 0.08): boolean => {
+  const overlapsOtherRoad = (px: number, pz: number, py: number, selfWay: number, pad = 0.08, selfSeg = -1, marking = false): boolean => {
+    const gx0 = Math.floor(px / 24), gz0 = Math.floor(pz / 24);
+    for (let ox = -1; ox <= 1; ox++) for (let oz = -1; oz <= 1; oz++) {
+      const q = net.qGrid.get((gx0 + ox + 1000) * 4096 + (gz0 + oz + 1000));
+      if (!q) continue;
+      for (const pk of q) {
+        const r2 = Math.floor(pk / 65536), i2 = pk % 65536;
+        if ((r2 === selfWay && (marking || selfSeg < 0 || Math.abs(i2 - selfSeg) <= 1)) || w.rCls[r2] > 7) continue;
+        const s2 = w.rStart[r2], n2 = w.rN[r2];
+        const tun2 = isRealTunnel(w, r2);
+        if (tun2 && (net.tunnelDepth[s2 + i2] + net.tunnelDepth[s2 + i2 + 1]) * 0.5 >= 4.2) continue;
+        const ax2 = pts[(s2 + i2) * 2], az2 = pts[(s2 + i2) * 2 + 1];
+        const dx2 = pts[(s2 + i2 + 1) * 2] - ax2, dz2 = pts[(s2 + i2 + 1) * 2 + 1] - az2;
+        if (marking && selfWay >= 0 && w.rCls[selfWay] <= 2) {
+          const ss = w.rStart[selfWay] + selfSeg;
+          const ux = pts[(ss + 1) * 2] - pts[ss * 2], uz = pts[(ss + 1) * 2 + 1] - pts[ss * 2 + 1];
+          const aligned = (ux * dx2 + uz * dz2) / (Math.hypot(ux, uz) * Math.hypot(dx2, dz2) || 1);
+          if (aligned > 0.7 && w.rCls[r2] >= w.rCls[selfWay]) continue;
+        }
+        const L2 = dx2 * dx2 + dz2 * dz2 || 1;
+        const rawT = ((px - ax2) * dx2 + (pz - az2) * dz2) / L2;
+        if (rawT < 0 && i2 === 0 && net.twoWayNode.has(nkey(ax2, az2)) && -rawT * Math.sqrt(L2) > 0.35) continue;
+        if (rawT > 1 && i2 === n2 - 2 && net.twoWayNode.has(nkey(ax2 + dx2, az2 + dz2)) && (rawT - 1) * Math.sqrt(L2) > 0.35) continue;
+        const t2 = Math.max(0, Math.min(1, rawT));
+        const qx = ax2 + t2 * dx2, qz = az2 + t2 * dz2;
+        if (Math.hypot(px - qx, pz - qz) >= net.halfAt(r2, i2, t2) - pad) continue;
+        const y2 = net.deckAt(r2, i2, t2, qx, qz);
+        if (Math.abs(py - y2) < 2.2) return true;
+      }
+    }
+    return false;
+  };
+
+  /**
+   * True when a pier base would stand in another roadway that runs at roughly the same
+   * level: that punches a concrete wall through the middle of a surface street. Spans
+   * over cross streets simply become longer instead.
+   */
+  const baseInRoadway = (px: number, pz: number, gy: number, selfWay: number): boolean => {
     const gx0 = Math.floor(px / 24), gz0 = Math.floor(pz / 24);
     for (let ox = -1; ox <= 1; ox++) for (let oz = -1; oz <= 1; oz++) {
       const q = net.qGrid.get((gx0 + ox + 1000) * 4096 + (gz0 + oz + 1000));
@@ -678,20 +1131,20 @@ export function* buildRoadChunk(net: RoadNet, cx: number, cz: number, near: bool
       for (const pk of q) {
         const r2 = Math.floor(pk / 65536), i2 = pk % 65536;
         if (r2 === selfWay || w.rCls[r2] > 7) continue;
-        const fl2 = w.rFlags[r2], s2 = w.rStart[r2], n2 = w.rN[r2];
-        const tun2 = isRealTunnel(w, r2);
-        if (tun2 && (net.tunnelDepth[s2 + i2] + net.tunnelDepth[s2 + i2 + 1]) * 0.5 >= 4.2) continue;
+        const s2 = w.rStart[r2];
         const ax2 = pts[(s2 + i2) * 2], az2 = pts[(s2 + i2) * 2 + 1];
         const dx2 = pts[(s2 + i2 + 1) * 2] - ax2, dz2 = pts[(s2 + i2 + 1) * 2 + 1] - az2;
         const L2 = dx2 * dx2 + dz2 * dz2 || 1;
-        const rawT = ((px - ax2) * dx2 + (pz - az2) * dz2) / L2;
-        if (rawT < 0 && i2 === 0 && net.twoWayNode.has(nkey(ax2, az2)) && -rawT * Math.sqrt(L2) > 0.35) continue;
-        if (rawT > 1 && i2 === n2 - 2 && net.twoWayNode.has(nkey(ax2 + dx2, az2 + dz2)) && (rawT - 1) * Math.sqrt(L2) > 0.35) continue;
-        const t2 = Math.max(0, Math.min(1, rawT));
-        const qx = ax2 + t2 * dx2, qz = az2 + t2 * dz2;
-        if (Math.hypot(px - qx, pz - qz) >= net.half[r2] - pad) continue;
-        const y2 = ((fl2 & 4) !== 0 || tun2) ? net.y[s2 + i2] + (net.y[s2 + i2 + 1] - net.y[s2 + i2]) * t2 : groundY(qx, qz);
-        if (Math.abs(py - y2) < 2.2) return true;
+        let t2 = ((px - ax2) * dx2 + (pz - az2) * dz2) / L2;
+        t2 = Math.max(0, Math.min(1, t2));
+        if (Math.hypot(px - ax2 - t2 * dx2, pz - az2 - t2 * dz2) >= net.halfAt(r2, i2, t2) + 0.9) continue;
+        const elevated = (w.rFlags[r2] & 4) !== 0 || isRealTunnel(w, r2);
+        const y2 = (w.rFlags[r2] & 4) !== 0
+          ? net.deckAt(r2, i2, t2, ax2 + t2 * dx2, az2 + t2 * dz2)
+          : elevated
+            ? net.y[s2 + i2] + (net.y[s2 + i2 + 1] - net.y[s2 + i2]) * t2
+            : groundY(ax2 + t2 * dx2, az2 + t2 * dz2);
+        if (Math.abs(y2 - gy) < 3.0) return true;
       }
     }
     return false;
@@ -704,6 +1157,7 @@ export function* buildRoadChunk(net: RoadNet, cx: number, cz: number, near: bool
     const s = w.rStart[r], n = w.rN[r];
     const bridge = (fl & 4) !== 0, tunnel = isRealTunnel(w, r);
     const half = net.half[r];
+    const halfAt = (t: number) => net.halfAt(r, i, t);
     const ax = pts[(s + i) * 2], az = pts[(s + i) * 2 + 1], bx = pts[(s + i + 1) * 2], bz = pts[(s + i + 1) * 2 + 1];
     const L = Math.hypot(bx - ax, bz - az);
     if (L < 0.05) continue;
@@ -736,11 +1190,11 @@ export function* buildRoadChunk(net: RoadNet, cx: number, cz: number, near: bool
     };
     const mS = mitre(i, false), mE = mitre(i + 1, true);
     const yA = net.y[s + i], yB = net.y[s + i + 1];
-    const steps = Math.max(1, Math.ceil(L / (near ? 4 : 36)));
+    const steps = Math.max(1, Math.ceil(L / (near ? 2 : 16)));
     const baseCol = ASPH[cls] ?? 0.12;
     const drop = bridge ? 0 : FAR_DROP;
     const bump = near ? (8 - Math.min(cls, 8)) * 0.0008 : 0;
-    const yAtPt = (t: number, px: number, pz: number) => (bridge || tunnel ? yA + (yB - yA) * t : groundY(px, pz)) + drop + bump;
+    const yAtPt = (t: number, px: number, pz: number) => net.deckAt(r, i, t, px, pz) + drop + bump;
     const isBridgeDeck = bridge;
     const asphaltCol: [number, number, number] = cls >= 8 ? [baseCol, baseCol * 0.97, baseCol * 0.92] : [baseCol, baseCol, baseCol * 1.03];
     // ----- 3-column cross-sloped ribbon (evaluates exact hill height at left, center, and right so crossing streets have 0.000m step!)
@@ -750,7 +1204,8 @@ export function* buildRoadChunk(net: RoadNet, cx: number, cz: number, near: bool
       const t = k / steps;
       const ox = mS[0] + (mE[0] - mS[0]) * t, oz = mS[1] + (mE[1] - mS[1]) * t;
       const x = ax + (bx - ax) * t, z = az + (bz - az) * t;
-      const lx = x - ox * half, lz = z - oz * half, rx = x + ox * half, rz = z + oz * half;
+      const h = halfAt(t);
+      const lx = x - ox * h, lz = z - oz * h, rx = x + ox * h, rz = z + oz * h;
       const y = yAtPt(t, x, z);
       const yL = yAtPt(t, lx, lz);
       const yR = yAtPt(t, rx, rz);
@@ -771,9 +1226,8 @@ export function* buildRoadChunk(net: RoadNet, cx: number, cz: number, near: bool
         prevL = lv; prevR = rv;
       }
     }
-    if (mask && net.carved[r]) {
+    if (mask && (net.carved[r] || bridge)) {
       // Mask terrain out to `half + MASK_SIDEWALK_PAD` (tucked completely beneath the 1.65m geometric sidewalk prism!)
-      const mHalf = tunnel ? half : half + MASK_SIDEWALK_PAD;
       const d0 = tunnel ? net.tunnelDepth[s + i] : 0, d1 = tunnel ? net.tunnelDepth[s + i + 1] : 0;
       for (let k = 0; k < steps; k++) {
         if (tunnel) {
@@ -781,8 +1235,9 @@ export function* buildRoadChunk(net: RoadNet, cx: number, cz: number, near: bool
           if ((da + db) * 0.5 >= 4.2) continue; // deep bored tunnel has intact surface streets/parks above
         }
         const a = rowPts[k], b = rowPts[k + 1];
-        const alx = a.x - a.ox * mHalf, alz = a.z - a.oz * mHalf, arx = a.x + a.ox * mHalf, arz = a.z + a.oz * mHalf;
-        const blx = b.x - b.ox * mHalf, blz = b.z - b.oz * mHalf, brx = b.x + b.ox * mHalf, brz = b.z + b.oz * mHalf;
+        const ha = halfAt(k / steps) + (tunnel ? 0 : MASK_SIDEWALK_PAD), hb = halfAt((k + 1) / steps) + (tunnel ? 0 : MASK_SIDEWALK_PAD);
+        const alx = a.x - a.ox * ha, alz = a.z - a.oz * ha, arx = a.x + a.ox * ha, arz = a.z + a.oz * ha;
+        const blx = b.x - b.ox * hb, blz = b.z - b.oz * hb, brx = b.x + b.ox * hb, brz = b.z + b.oz * hb;
         maskTri(mask, x0, z0, alx, alz, arx, arz, brx, brz);
         maskTri(mask, x0, z0, alx, alz, brx, brz, blx, blz);
       }
@@ -812,7 +1267,7 @@ export function* buildRoadChunk(net: RoadNet, cx: number, cz: number, near: bool
       if (jS) { const e = jS.ends.find((q) => q.way === r && q.k === i && q.dir === 1); if (e) { trimRS = e.trimPos; trimLS = e.trimNeg; crossS = Math.max(e.trimPos, e.trimNeg) + 0.8; hasCrossS = !jS.isMerge && cls >= 2; } }
       if (jE) { const e = jE.ends.find((q) => q.way === r && q.k === i + 1 && q.dir === -1); if (e) { trimRE = e.trimNeg; trimLE = e.trimPos; crossE = Math.max(e.trimPos, e.trimNeg) + 0.8; hasCrossE = !jE.isMerge && cls >= 2; } }
     }
-    const barrierH = cls <= 2 || bridge ? 0.85 : 0;
+    const barrierH = bridge ? 0.85 : 0;
     // --- Precision 3D elevated sidewalk curbs / barriers along both edges
     const wallSide = (sgn: number, tA: number, tB: number) => {
       // Honor full junction fillet trims (never clamp to 0.45*L on short connector segments!)
@@ -823,10 +1278,14 @@ export function* buildRoadChunk(net: RoadNet, cx: number, cz: number, near: bool
       let pa: number[] | null = null;
       for (let k = 0; k <= m; k++) {
         const t = (sA + (len * k) / m) / L;
+        if (tunnel && net.tunnelDepth[s + i] + (net.tunnelDepth[s + i + 1] - net.tunnelDepth[s + i]) * t >= 4.2) {
+          pa = null;
+          continue;
+        }
         const o0 = mS[0] + (mE[0] - mS[0]) * t, o1 = mS[1] + (mE[1] - mS[1]) * t;
         const cxPt = ax + (bx - ax) * t, czPt = az + (bz - az) * t;
-        const x = cxPt + o0 * half * sgn, z = czPt + o1 * half * sgn;
-        const yr = bridge || tunnel ? yA + (yB - yA) * t : groundY(x, z);
+        const x = cxPt + o0 * halfAt(t) * sgn, z = czPt + o1 * halfAt(t) * sgn;
+        const yr = net.deckAt(r, i, t, x, z);
         const yBot = bridge ? yr - 0.08 : yr - 1.4;
         const yt = bridge
           ? yr + barrierH
@@ -838,11 +1297,11 @@ export function* buildRoadChunk(net: RoadNet, cx: number, cz: number, near: bool
         const cur = [x, z, yBot, yt, outx / ol, outz / ol, yr];
         if (
           pa &&
-          !overlapsOtherRoad((pa[0] + cur[0]) * 0.5, (pa[1] + cur[1]) * 0.5, (pa[6] + cur[6]) * 0.5, r, 0.04) &&
-          !overlapsOtherRoad(pa[0] * 0.75 + cur[0] * 0.25, pa[1] * 0.75 + cur[1] * 0.25, pa[6] * 0.75 + cur[6] * 0.25, r, 0.02) &&
-          !overlapsOtherRoad(pa[0] * 0.25 + cur[0] * 0.75, pa[1] * 0.25 + cur[1] * 0.75, pa[6] * 0.25 + cur[6] * 0.75, r, 0.02)
+          !overlapsOtherRoad((pa[0] + cur[0]) * 0.5, (pa[1] + cur[1]) * 0.5, (pa[6] + cur[6]) * 0.5, r, 0.04, i) &&
+          !overlapsOtherRoad(pa[0] * 0.75 + cur[0] * 0.25, pa[1] * 0.75 + cur[1] * 0.25, pa[6] * 0.75 + cur[6] * 0.25, r, 0.02, i) &&
+          !overlapsOtherRoad(pa[0] * 0.25 + cur[0] * 0.75, pa[1] * 0.25 + cur[1] * 0.75, pa[6] * 0.25 + cur[6] * 0.75, r, 0.02, i)
         ) {
-          const isBarrier = bridge || cls <= 2;
+           const isBarrier = bridge;
           const riserCol: [number, number, number] = isBarrier ? [0.43, 0.43, 0.62] : [0.39, 0.385, 0.37];
           const nxw = -cur[4], nzw = -cur[5]; // vertical curb riser facing the roadway
           if (near && barrierH > 0) {
@@ -878,7 +1337,7 @@ export function* buildRoadChunk(net: RoadNet, cx: number, cz: number, near: bool
         pa = cur;
       }
     };
-    if (cls <= 7 || bridge) {
+    if (bridge || cls >= 3 && cls <= 7) {
       wallSide(1, trimRS, trimRE);
       wallSide(-1, trimLS, trimLE);
     }
@@ -892,9 +1351,10 @@ export function* buildRoadChunk(net: RoadNet, cx: number, cz: number, near: bool
         const v2 = struct.vert(b.rx + nx * ex, b.y - 0.05, b.rz + nz * ex, 0, -1, 0, c[0], c[1], c[2]), v3 = struct.vert(b.lx - nx * ex, b.y - 0.05, b.lz - nz * ex, 0, -1, 0, c[0], c[1], c[2]);
         struct.tri(v0, v2, v1); struct.tri(v0, v3, v2);
         for (const sg of [1, -1]) {
-          const ox = nx * sg * (half + ex), oz = nz * sg * (half + ex);
-          const qa = struct.vert(a.x + ox, a.y - th, a.z + oz, nx * sg, 0, nz * sg, c[0] * 1.5, c[1] * 1.5, c[2] * 1.5), qb = struct.vert(b.x + ox, b.y - th, b.z + oz, nx * sg, 0, nz * sg, c[0] * 1.5, c[1] * 1.5, c[2] * 1.5);
-          const qc = struct.vert(b.x + ox, b.y, b.z + oz, nx * sg, 0, nz * sg, c[0] * 1.5, c[1] * 1.5, c[2] * 1.5), qd = struct.vert(a.x + ox, a.y, a.z + oz, nx * sg, 0, nz * sg, c[0] * 1.5, c[1] * 1.5, c[2] * 1.5);
+          const axf = (sg > 0 ? a.rx : a.lx) + nx * sg * ex, azf = (sg > 0 ? a.rz : a.lz) + nz * sg * ex;
+          const bxf = (sg > 0 ? b.rx : b.lx) + nx * sg * ex, bzf = (sg > 0 ? b.rz : b.lz) + nz * sg * ex;
+          const qa = struct.vert(axf, a.y - th, azf, nx * sg, 0, nz * sg, c[0] * 1.5, c[1] * 1.5, c[2] * 1.5), qb = struct.vert(bxf, b.y - th, bzf, nx * sg, 0, nz * sg, c[0] * 1.5, c[1] * 1.5, c[2] * 1.5);
+          const qc = struct.vert(bxf, b.y, bzf, nx * sg, 0, nz * sg, c[0] * 1.5, c[1] * 1.5, c[2] * 1.5), qd = struct.vert(axf, a.y, azf, nx * sg, 0, nz * sg, c[0] * 1.5, c[1] * 1.5, c[2] * 1.5);
           if (sg > 0) { struct.tri(qa, qc, qb); struct.tri(qa, qd, qc); } else { struct.tri(qa, qb, qc); struct.tri(qa, qc, qd); }
         }
       }
@@ -910,9 +1370,28 @@ export function* buildRoadChunk(net: RoadNet, cx: number, cz: number, near: bool
         const gy = onLand ? groundY(px, pz) : -4;
         const susp = big?.susp && !onLand && signedCoast(w, px, pz, 200) > 60;
         if (py - gy > 3.2 && !susp && (big === null || cls >= 8 || py - gy < 30 || !big.susp)) {
-          const wd = Math.max(1.3, half * 0.55), dp = cls <= 7 ? 2.2 : 1.0;
-          struct.box(px, gy - 0.5, pz, dp, py - gy - 1.4 + 0.5, wd * 2, Math.atan2(-nz, nx) + Math.PI / 2 * 0, [0.2, 0.2, 0.21]);
-          if (cls <= 7) struct.box(px, py - 1.9, pz, dp + 0.8, 0.5, half * 2 * 0.8, Math.atan2(-nz, nx), [0.16, 0.16, 0.17]);
+          const dp = cls <= 7 ? 2.2 : 1.0;
+          const rotY = Math.atan2(-nz, nx);
+          if (cls <= 7) {
+            // Two square columns at the deck edges with a transverse cap beam, instead of
+            // one 2.2x9.4m slab standing on the roadway centreline below.
+            const colOff = Math.max(1.5, half - 1.5);
+            const colH = py - gy - 1.4 + 0.5;
+            let any = false;
+            for (const sgn of [1, -1]) {
+              const cxp = px + nx * colOff * sgn, czp = pz + nz * colOff * sgn;
+              if (baseInRoadway(cxp, czp, gy, r)) continue;
+              struct.box(cxp, gy - 0.5, czp, 1.5, colH, 1.5, rotY, [0.2, 0.2, 0.21]);
+              any = true;
+            }
+            // No cap beam over a full cross-street opening (both columns skipped).
+            if (any) struct.box(px, py - 1.9, pz, half * 1.9, 0.55, 2.0, rotY, [0.16, 0.16, 0.17]);
+          } else {
+            const wd = Math.max(1.3, half * 0.55);
+            if (!baseInRoadway(px, pz, gy, r)) {
+              struct.box(px, gy - 0.5, pz, dp, py - gy - 1.4 + 0.5, wd * 2, rotY, [0.2, 0.2, 0.21]);
+            }
+          }
         }
       }
     }
@@ -924,15 +1403,9 @@ export function* buildRoadChunk(net: RoadNet, cx: number, cz: number, near: bool
         const da = d0 + (d1 - d0) * (k / steps), db = d0 + (d1 - d0) * ((k + 1) / steps);
         const deepBore = Boolean(net.lidWays[r]) && (da + db) / 2 >= 4.2;
         if (deepBore) {
-          const ya = groundY(a.x, a.z) + SIDEWALK + 0.03, yb2 = groundY(b.x, b.z) + SIDEWALK + 0.03;
-          const wd = 0.8;
-          const park = parkAt(w, a.x, a.z);
-          const top: [number, number, number] = park ? [0.09, 0.17, 0.05] : [0.36, 0.35, 0.33];
           const ceil: [number, number, number] = [0.3, 0.3, 0.3];
-          const t0 = struct.vert(a.lx - nx * wd, ya, a.lz - nz * wd, 0, 1, 0, top[0], top[1], top[2]), t1 = struct.vert(a.rx + nx * wd, ya, a.rz + nz * wd, 0, 1, 0, top[0], top[1], top[2]);
-          const t2 = struct.vert(b.rx + nx * wd, yb2, b.rz + nz * wd, 0, 1, 0, top[0], top[1], top[2]), t3 = struct.vert(b.lx - nx * wd, yb2, b.lz - nz * wd, 0, 1, 0, top[0], top[1], top[2]);
-          struct.tri(t0, t1, t2); struct.tri(t0, t2, t3);
-          const cy1 = a.y + 5.0, cy2 = b.y + 5.0;
+          // The intact terrain covers bored tunnels; an extra surface lid would cover streets above.
+          const cy1 = Math.min(a.y + 4.2, groundY(a.x, a.z) - 0.45), cy2 = Math.min(b.y + 4.2, groundY(b.x, b.z) - 0.45);
           const c0 = struct.vert(a.lx, cy1, a.lz, 0, -1, 0, ceil[0], ceil[1], ceil[2]), c1 = struct.vert(a.rx, cy1, a.rz, 0, -1, 0, ceil[0], ceil[1], ceil[2]);
           const c2 = struct.vert(b.rx, cy2, b.rz, 0, -1, 0, ceil[0], ceil[1], ceil[2]), c3 = struct.vert(b.lx, cy2, b.lz, 0, -1, 0, ceil[0], ceil[1], ceil[2]);
           struct.tri(c0, c2, c1); struct.tri(c0, c3, c2);
@@ -943,7 +1416,7 @@ export function* buildRoadChunk(net: RoadNet, cx: number, cz: number, near: bool
             const px1 = sg > 0 ? b.rx : b.lx, pz1 = sg > 0 ? b.rz : b.lz;
             const wc: [number, number, number] = [0.5, 0.5, 0.48];
             const q0 = struct.vert(px0, a.y - 0.8, pz0, -nx * sg, 0, -nz * sg, wc[0], wc[1], wc[2]), q1 = struct.vert(px1, b.y - 0.8, pz1, -nx * sg, 0, -nz * sg, wc[0], wc[1], wc[2]);
-            const q2 = struct.vert(px1, Math.max(cy2, yb2), pz1, -nx * sg, 0, -nz * sg, wc[0], wc[1], wc[2]), q3 = struct.vert(px0, Math.max(cy1, ya), pz0, -nx * sg, 0, -nz * sg, wc[0], wc[1], wc[2]);
+            const q2 = struct.vert(px1, cy2, pz1, -nx * sg, 0, -nz * sg, wc[0], wc[1], wc[2]), q3 = struct.vert(px0, cy1, pz0, -nx * sg, 0, -nz * sg, wc[0], wc[1], wc[2]);
             if (sg > 0) { struct.tri(q0, q2, q1); struct.tri(q0, q3, q2); } else { struct.tri(q0, q1, q2); struct.tri(q0, q2, q3); }
           }
         } else if (da > 0.02 || db > 0.02) {
@@ -966,62 +1439,80 @@ export function* buildRoadChunk(net: RoadNet, cx: number, cz: number, near: bool
     if (cls > 7) continue;
     // ============ markings ============
     const oneway = (fl & 1) !== 0;
-    const lanesTag = w.rLanes[r];
     const roadW = net.width[r];
-    const mY = (t: number) => (bridge || tunnel ? yA + (yB - yA) * t : 0);
-    const yy = (s0: number, x: number, z: number) => (bridge || tunnel ? mY(s0 / L) : groundY(x, z)) + 0.022;
+    const layout = laneLayout(cls, fl, w.rLanes[r], roadW);
+    const hasParking = layout.parking, travelW = layout.travel;
+    const yy = (s0: number, x: number, z: number) => yAtPt(s0 / L, x, z) + 0.022;
+    const markPoint = (sPos: number, off: number): [number, number] => {
+      const t = sPos / L, lateral = off * halfAt(t) / half;
+      return [ax + dx * sPos + (mS[0] + (mE[0] - mS[0]) * t) * lateral,
+        az + dz * sPos + (mS[1] + (mE[1] - mS[1]) * t) * lateral];
+    };
     const zoneS = Math.max(crossS, 0) + (crossS > 0 ? 5.6 : 0), zoneE = Math.max(crossE, 0) + (crossE > 0 ? 5.6 : 0);
     const m0 = Math.min(zoneS, L * 0.5), m1 = L - Math.min(zoneE, L * 0.5);
-    const line = (off: number, wid: number, c: [number, number, number], dash?: [number, number]) => {
+    const line = (off: number, wid: number, c: [number, number, number], dash?: [number, number], lane = 0) => {
       if (m1 - m0 < 0.8) return;
-      if (!dash) {
-        const m = Math.max(1, Math.ceil((m1 - m0) / 4));
-        for (let k = 0; k < m; k++) {
-          const s0 = m0 + ((m1 - m0) * k) / m, s1 = m0 + ((m1 - m0) * (k + 1)) / m;
-          strip(marks, ax, az, dx, dz, s0, s1, off, wid, yy, c);
+      const point = (sPos: number, lateral: number): [number, number] => {
+        const t = sPos / L;
+        const travel = net.pointTravel[s + i] + (net.pointTravel[s + i + 1] - net.pointTravel[s + i]) * t;
+        const count = net.pointLanes[s + i] + (net.pointLanes[s + i + 1] - net.pointLanes[s + i]) * t;
+        const target = lane ? -travel / 2 + travel * Math.min(lane / count, 1)
+          : off / travelW * travel;
+        const lateralAt = target + lateral - off;
+        const ox = mS[0] + (mE[0] - mS[0]) * t, oz = mS[1] + (mE[1] - mS[1]) * t;
+        return [ax + dx * sPos + ox * lateralAt, az + dz * sPos + oz * lateralAt];
+      };
+      const paint = (s0: number, s1: number) => {
+        const count = Math.max(1, Math.ceil((s1 - s0) / 2));
+        for (let k = 0; k < count; k++) {
+          const a = s0 + (s1 - s0) * k / count, b = s0 + (s1 - s0) * (k + 1) / count;
+          const mid = point((a + b) / 2, off);
+          if (overlapsOtherRoad(mid[0], mid[1], yy((a + b) / 2, mid[0], mid[1]), r, 0.25, i, true)) continue;
+          strip(marks, ax, az, dx, dz, a, b, off, wid, yy, c, point);
         }
+      };
+      if (!dash) {
+        paint(m0, m1);
       } else {
         const per = dash[0] + dash[1];
-        const phase = (net.arc[s + i] % per);
+        const phase = ((net.markArc[s + i] % per) + per) % per;
         for (let q = -phase; q < m1; q += per) {
           const s0 = Math.max(m0, q), s1 = Math.min(m1, q + dash[0]);
           if (s1 - s0 < 0.4) continue;
-          strip(marks, ax, az, dx, dz, s0, s1, off, wid, yy, c);
+          paint(s0, s1);
         }
       }
     };
-    const hasParking = roadW > 8.5 && cls >= 3 && cls <= 6 && !bridge;
-    const travelW = hasParking ? roadW - 4.8 : roadW - (cls <= 2 ? 1.6 : 0.8);
     if (cls <= 6) {
       if (!oneway && roadW >= 6.5) { line(-0.17, 0.12, YELLOW); line(0.17, 0.12, YELLOW); }
-      const lanesPerDir = oneway ? (lanesTag > 0 ? lanesTag : Math.max(1, Math.round(travelW / 3.3))) : Math.max(1, Math.round(travelW / 6.6));
-      if (cls <= 5) {
+      const lanesPerDir = oneway ? layout.count : Math.max(1, Math.floor(layout.count / 2));
+      if (cls <= 6) {
         if (oneway && lanesPerDir >= 2) {
           const lw = travelW / lanesPerDir;
-          for (let k = 1; k < lanesPerDir; k++) line(-travelW / 2 + k * lw, 0.12, WHITE, [3, 9]);
+          for (let k = 1; k < lanesPerDir; k++) line(-travelW / 2 + k * lw, 0.12, WHITE, [3, 9], k);
         } else if (!oneway && lanesPerDir >= 2) {
           const lw = travelW / 2 / lanesPerDir;
           for (let k = 1; k < lanesPerDir; k++) { line(k * lw, 0.12, WHITE, [3, 9]); line(-k * lw, 0.12, WHITE, [3, 9]); }
         }
       }
-      if (hasParking && cls <= 5) { line(travelW / 2, 0.11, WHITE); line(-travelW / 2, 0.11, WHITE); }
-      if (cls <= 2 || (cls === 1)) { line(roadW / 2 - 0.45, 0.14, WHITE); line(-roadW / 2 + 0.45, 0.14, oneway ? WHITE : YELLOW); }
+      if (hasParking) { line(travelW / 2, 0.11, WHITE); line(-travelW / 2, 0.11, WHITE); }
+      if (cls <= 2 || bridge) { line(roadW / 2 - 0.45, 0.14, WHITE); line(-roadW / 2 + 0.45, 0.14, YELLOW); }
       // bike lane / bus lane
-      if (fl & 16) line(roadW / 2 - 1.0 - 0.75, 1.5, [0.02, 0.27, 0.1]);
+      if ((fl & 16) && cls >= 3 && !bridge && !tunnel) line(roadW / 2 - 1.0 - 0.75, 1.5, [0.02, 0.27, 0.1]);
       if (fl & 32) { line(roadW / 2 - 1.5 - 0.2, 3.0, [0.52, 0.06, 0.05]); }
       // arrows
-      if (oneway && cls >= 3 && L > 38 && lanesPerDir <= 6) {
+      if (oneway && cls >= 3 && !tunnel && L > 38 && L * 0.5 - 2 > m0 && L * 0.5 + 2 < m1 && lanesPerDir <= 6) {
         const sA = L * 0.5;
         const lw = travelW / lanesPerDir;
         for (let k = 0; k < lanesPerDir; k++) {
           const off = -travelW / 2 + lw * (k + 0.5);
-          const ex = ax + dx * sA + nx * off, ez = az + dz * sA + nz * off;
+          const [ex, ez] = markPoint(sA, off);
+          if (overlapsOtherRoad(ex, ez, yy(sA, ex, ez), r, 0.25)) continue;
           const ay = yy(sA, ex, ez);
           // shaft
-          strip(marks, ax, az, dx, dz, sA - 1.6, sA + 0.6, off, 0.26, yy, WHITE);
+          strip(marks, ax, az, dx, dz, sA - 1.6, sA + 0.6, off, 0.26, yy, WHITE, markPoint);
           // head
-          const hx0 = ax + dx * (sA + 0.6) + nx * off, hz0 = az + dz * (sA + 0.6) + nz * off;
-          const hx1 = ax + dx * (sA + 2.0) + nx * off, hz1 = az + dz * (sA + 2.0) + nz * off;
+          const [hx0, hz0] = markPoint(sA + 0.6, off), [hx1, hz1] = markPoint(sA + 2.0, off);
           const a0 = marks.vert(hx0 - nx * 0.6, ay, hz0 - nz * 0.6, 0, 1, 0, WHITE[0], WHITE[1], WHITE[2]);
           const a1 = marks.vert(hx0 + nx * 0.6, ay, hz0 + nz * 0.6, 0, 1, 0, WHITE[0], WHITE[1], WHITE[2]);
           const a2 = marks.vert(hx1, ay, hz1, 0, 1, 0, WHITE[0], WHITE[1], WHITE[2]);
@@ -1031,7 +1522,7 @@ export function* buildRoadChunk(net: RoadNet, cx: number, cz: number, near: bool
     }
     // crosswalks, stop lines, tactile paving at junction mouths
     const mouth = (sPos: number, dirSign: number, nearNode: boolean) => {
-      if (!nearNode || L < 14) return;
+      if (!nearNode || tunnel || bridge || cls <= 2 || sPos + 5.2 >= L) return;
       // zebra bars across the road
       const sc = dirSign > 0 ? sPos + 1.2 : L - sPos - 1.2;
       const bars = Math.floor(roadW / 1.0);
@@ -1039,14 +1530,14 @@ export function* buildRoadChunk(net: RoadNet, cx: number, cz: number, near: bool
       const s0 = dirSign > 0 ? sPos + 0.3 : L - sPos - 3.0, s1 = s0 + 2.7;
       for (let b = 0; b < bars; b++) {
         const off = startOff + b * 1.0;
-        strip(marks, ax, az, dx, dz, s0, s1, off, 0.5, yy, WHITE);
+        strip(marks, ax, az, dx, dz, s0, s1, off, 0.5, yy, WHITE, markPoint);
       }
       // stop line on the approach lane side
       if (cls <= 6) {
         const sl = dirSign > 0 ? sPos + 4.4 : L - sPos - 4.4 - 0.5;
         const offc = oneway ? 0 : (dirSign > 0 ? -1 : 1) * roadW * 0.25;
         const wdt = oneway ? travelW : roadW / 2 - 0.4;
-        if (oneway || true) strip(marks, ax, az, dx, dz, sl, sl + 0.5, oneway ? 0 : offc, wdt, yy, WHITE);
+        if (!oneway || dirSign < 0) strip(marks, ax, az, dx, dz, sl, sl + 0.5, oneway ? 0 : offc, wdt, yy, WHITE, markPoint);
       }
       // tactile paving pads (curb ramps) on the sidewalks at each end of the crosswalk
       for (const sg of [1, -1]) {
@@ -1095,8 +1586,8 @@ export function* buildRoadChunk(net: RoadNet, cx: number, cz: number, near: bool
   for (const jk of jl) {
     const J = net.junctions.get(jk)!;
     const JB = near ? 0.008 : 0;
-    const y = groundY(J.x, J.z) + FAR_DROP + JB;
-    const col = ASPH[4] ?? 0.12;
+    const y = groundY(J.x, J.z) + FAR_DROP;
+    const col = ASPH[J.minCls] ?? 0.12;
     if (near || J.radius > 6) {
       const R = J.radius, N = 20;
       const mR = Math.max(0.5, R);
@@ -1105,7 +1596,7 @@ export function* buildRoadChunk(net: RoadNet, cx: number, cz: number, near: bool
       for (let k = 0; k < N; k++) {
         const a = (k / N) * Math.PI * 2;
         const px = J.x + Math.cos(a) * R, pz = J.z + Math.sin(a) * R;
-        const py = groundY(px, pz) + FAR_DROP + JB;
+        const py = groundY(px, pz) + FAR_DROP;
         ring.push(road.vert(px, py, pz, 0, 1, 0, col, col, col * 1.03));
       }
       for (let k = 0; k < N; k++) {
@@ -1176,7 +1667,7 @@ export function* buildRoadChunk(net: RoadNet, cx: number, cz: number, near: bool
       const nk = chunkKey(cx + a, cz + b);
       for (const p of net.segsByChunk.get(nk) || []) {
         const r = Math.floor(p / 65536), i = p % 65536;
-        if (!net.carved[r]) continue;
+        if (!net.carved[r] && !(w.rFlags[r] & 4)) continue;
         const s = w.rStart[r], n = w.rN[r];
         const tun = isRealTunnel(w, r);
         if (tun && (net.tunnelDepth[s + i] + net.tunnelDepth[s + i + 1]) * 0.5 >= 4.2) continue;
@@ -1208,9 +1699,9 @@ export function* buildRoadChunk(net: RoadNet, cx: number, cz: number, near: bool
           return [mx * sc, mz * sc];
         };
         const mS = mitreN(i, false), mE = mitreN(i + 1, true);
-        const h = tun ? net.half[r] : net.half[r] + MASK_SIDEWALK_PAD;
-        maskTri(mask, x0, z0, ax - mS[0] * h, az - mS[1] * h, ax + mS[0] * h, az + mS[1] * h, bx + mE[0] * h, bz + mE[1] * h);
-        maskTri(mask, x0, z0, ax - mS[0] * h, az - mS[1] * h, bx + mE[0] * h, bz + mE[1] * h, bx - mE[0] * h, bz - mE[1] * h);
+        const ha = net.pointHalf[s + i] + (tun ? 0 : MASK_SIDEWALK_PAD), hb = net.pointHalf[s + i + 1] + (tun ? 0 : MASK_SIDEWALK_PAD);
+        maskTri(mask, x0, z0, ax - mS[0] * ha, az - mS[1] * ha, ax + mS[0] * ha, az + mS[1] * ha, bx + mE[0] * hb, bz + mE[1] * hb);
+        maskTri(mask, x0, z0, ax - mS[0] * ha, az - mS[1] * ha, bx + mE[0] * hb, bz + mE[1] * hb, bx - mE[0] * hb, bz - mE[1] * hb);
       }
       for (const jk of net.junctionsByChunk.get(nk) || []) {
         const J = net.junctions.get(jk)!;

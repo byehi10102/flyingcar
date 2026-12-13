@@ -4,6 +4,8 @@ import { RoadNet, CHUNK, WX0, WZ0, chunkKey, chunkCoord, RoadChunkOut, Junction,
 import { GBuf } from './buf';
 import { makeVertexColorMaterial } from './materials';
 import { RoofProps } from './buildings';
+import { makeSignalPlan } from './signals';
+import { makeSignalLensMaterial } from './signalMaterial';
 import type { Collision } from './collision';
 
 type C3 = [number, number, number];
@@ -68,6 +70,7 @@ function mat4(x: number, y: number, z: number, rot: number, sx: number, sy: numb
 
 export class PropKit {
   matProp = makeVertexColorMaterial({ roughness: 0.7, metalness: 0.2, emissiveNight: true });
+  matSignalLens = makeSignalLensMaterial();
   matLeaf = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0, side: THREE.DoubleSide });
   matTrunk = new THREE.MeshStandardMaterial({ color: 0x3a2e24, roughness: 1 });
   g: Record<string, THREE.BufferGeometry> = {};
@@ -104,18 +107,21 @@ export class PropKit {
       for (const hx of [2.45, 4.15]) {
         b.box(hx, 4.62, 0, 0.40, 1.08, 0.32, 0, hs);
         b.cyl(hx, 5.45, 0, 0.035, 0.035, 0.25, 4, dk, false);
-        // Lenses on -Z face oncoming traffic
-        b.box(hx, 5.38, -0.17, 0.24, 0.24, 0.04, 0, [0.92, 0.06, 0.03], 1);
-        b.box(hx, 5.08, -0.17, 0.24, 0.24, 0.04, 0, [0.42, 0.32, 0.02], 0.3);
-        b.box(hx, 4.78, -0.17, 0.24, 0.24, 0.04, 0, [0.03, 0.72, 0.22], 0.85);
       }
       // Sidewalk-pole auxiliary signal head + pedestrian crosswalk box
       b.box(0.18, 3.55, 0, 0.32, 0.86, 0.28, 0, hs);
-      b.box(0.18, 4.16, -0.15, 0.19, 0.19, 0.03, 0, [0.92, 0.06, 0.03], 0.9);
-      b.box(0.18, 3.92, -0.15, 0.19, 0.19, 0.03, 0, [0.42, 0.32, 0.02], 0.25);
-      b.box(0.18, 3.68, -0.15, 0.19, 0.19, 0.03, 0, [0.03, 0.72, 0.22], 0.8);
       b.box(0.08, 2.35, -0.20, 0.34, 0.44, 0.18, 0, [0.05, 0.05, 0.05]);
       b.box(0.08, 2.35, -0.30, 0.24, 0.30, 0.03, 0, [0.9, 0.5, 0.1], 0.6);
+    }, true);
+    this.g.signalLenses = mk((b) => {
+      for (const hx of [2.45, 4.15]) {
+        b.box(hx, 5.38, -0.17, 0.24, 0.24, 0.04, 0, [0.92, 0.06, 0.03], 0);
+        b.box(hx, 5.08, -0.17, 0.24, 0.24, 0.04, 0, [0.42, 0.32, 0.02], 1);
+        b.box(hx, 4.78, -0.17, 0.24, 0.24, 0.04, 0, [0.03, 0.72, 0.22], 2);
+      }
+      b.box(0.18, 4.16, -0.15, 0.19, 0.19, 0.03, 0, [0.92, 0.06, 0.03], 0);
+      b.box(0.18, 3.92, -0.15, 0.19, 0.19, 0.03, 0, [0.42, 0.32, 0.02], 1);
+      b.box(0.18, 3.68, -0.15, 0.19, 0.19, 0.03, 0, [0.03, 0.72, 0.22], 2);
     }, true);
     this.g.hydrant = mk((b) => { const r: C3 = [0.6, 0.06, 0.04]; b.cyl(0, 0, 0, 0.14, 0.12, 0.62, 8, r, true); b.cyl(0, 0.62, 0, 0.16, 0.0, 0.14, 8, r, false); b.box(0, 0.38, 0, 0.5, 0.1, 0.1, 0, r); b.box(0, 0.38, 0, 0.1, 0.1, 0.4, 0, r); });
     this.g.bench = mk((b) => { const w: C3 = [0.25, 0.14, 0.07], m: C3 = [0.04, 0.04, 0.04]; b.box(0, 0.44, 0, 1.7, 0.07, 0.5, 0, w); b.box(0, 0.7, -0.22, 1.7, 0.4, 0.06, 0, w); b.box(-0.75, 0, 0, 0.07, 0.44, 0.5, 0, m); b.box(0.75, 0, 0, 0.07, 0.44, 0.5, 0, m); });
@@ -311,10 +317,10 @@ function isSidewalkClear(
       let t = ((x - ax) * dx + (z - az) * dz) / L2; t = Math.max(0, Math.min(1, t));
       const qx = ax + t * dx, qz = az + t * dz;
       const d = Math.hypot(x - qx, z - qz);
-      const half = net.half[r];
+      const half = net.halfAt(r, i, t);
       const ux = d > 0.05 ? (qx - x) / d : 0, uz = d > 0.05 ? (qz - z) / d : 0;
       if (fl & 4) {
-        const deckY = net.y[s + i] + (net.y[s + i + 1] - net.y[s + i]) * t;
+        const deckY = net.deckAt(r, i, t, qx, qz);
         if (deckY - gy < propH + 3.2) {
           if (d < half + Math.max(1.6, roadPad)) return false;
           if (outerOnly && cls <= 7 && d - half < 17.5) nearSegs.push({ r, cls, ax, az, dx, dz, L2, half, ux, uz, edgeDist: d - half });
@@ -369,7 +375,7 @@ function nearRoad(net: RoadNet, w: WorldData, x: number, z: number, margin: numb
       if ((w.rFlags[r] & 4) || w.rCls[r] > 8) continue;
       const ax = pts[(s + i) * 2], az = pts[(s + i) * 2 + 1], dx = pts[(s + i + 1) * 2] - ax, dz = pts[(s + i + 1) * 2 + 1] - az;
       const L2 = dx * dx + dz * dz || 1; let t = ((x - ax) * dx + (z - az) * dz) / L2; t = Math.max(0, Math.min(1, t));
-      if (Math.hypot(x - ax - t * dx, z - az - t * dz) < net.half[r] + margin) return true;
+      if (Math.hypot(x - ax - t * dx, z - az - t * dz) < net.halfAt(r, i, t) + margin) return true;
     }
   }
   return false;
@@ -394,12 +400,13 @@ function roadDir(net: RoadNet, w: WorldData, x: number, z: number, preferPrimary
       let t = ((x - ax) * dx + (z - az) * dz) / L2; t = Math.max(0, Math.min(1, t));
       const px = ax + t * dx, pz = az + t * dz, d = Math.hypot(x - px, z - pz);
       if (d > 42) continue;
-      const edgeDist = Math.max(0, d - net.half[r]);
+      const half = net.halfAt(r, i, t);
+      const edgeDist = Math.max(0, d - half);
       const score = preferPrimary ? edgeDist + cls * 0.85 : d;
       if (score < bestScore) {
         bestScore = score;
         best = {
-          dx: dx / L, dz: dz / L, half: net.half[r], d, px, pz, cls,
+          dx: dx / L, dz: dz / L, half, d, px, pz, cls,
           nx: d > 0.05 ? (x - px) / d : -dz / L,
           nz: d > 0.05 ? (z - pz) / d : dx / L,
         };
@@ -518,8 +525,14 @@ function placeApproachSignal(
   let ofx = fx, ofz = fz;
   let outHalf = A.half;
   let baseAlong = J.radius + 2.6;
-  const DF_LIST = outArm ? [0, 1.3, -0.9, 2.6, 4.0, 5.6, 7.4] : [0, 1.1, 2.3, 3.6];
-  const DR_LIST = outArm ? [2.45, 2.95, 3.50, 4.05] : [0.8, 1.8, -0.2, 2.8];
+  // Ordered preferred-first: earlier candidates win, the tail is a wider fallback so a
+  // corner blocked by a fillet/bus stop/building still gets its mast instead of none.
+  const DF_LIST = outArm
+    ? [0, 1.3, -0.9, 2.6, 4.0, 5.6, 7.4, 9.0, 10.6, 12.2, 13.8]
+    : [0, 1.1, 2.3, 3.6, 5.0, 6.4, 7.8, 9.2, 10.6];
+  const DR_LIST = outArm
+    ? [2.45, 2.95, 3.50, 4.05, 4.6, 5.2, 5.8, 6.4, 7.4, 8.6, 9.8]
+    : [0.8, 1.8, -0.2, 2.8, 4.0, 5.2, 6.4];
 
   if (outArm) {
     ofx = outArm.dx;
@@ -541,21 +554,23 @@ function placeApproachSignal(
   // Overhead mast arm (+X) points along -OR = (+ofz, -ofx) -> rot = atan2(ofx, ofz)
   const rot = Math.atan2(ofx, ofz);
 
-  for (const df of DF_LIST) {
-    const along = baseAlong + df;
-    for (const dr of DR_LIST) {
-      const right = outHalf + dr;
-      const px = J.x + ofx * along + orx * right;
-      const pz = J.z + ofz * along + orz * right;
-      // Chunk-independent exact sidewalk + median + fillet + building check
-      if (!isSidewalkClear(net, w, col, null, 0, 0, px, pz, 2.35, 0.55, 6.2, true, true)) continue;
-      // Ensure overhead mast arm at y=5.65m does not clip any low building overhang
-      const gy = demAt(w, px, pz);
-      if (col && (
-        col.nearSolid(px - orx * 2.2, pz - orz * 2.2, 0.35, gy + 5.7) ||
-        col.nearSolid(px - orx * 4.3, pz - orz * 4.3, 0.35, gy + 5.7)
-      )) continue;
-      return { x: px, z: pz, rot };
+  // Strict clearance first for the whole grid (keeps every existing placement identical),
+  // then narrower so a mast still fits a 1.65m sidewalk with a flush building.
+  for (const [roadPad, solidPad] of [[2.35, 0.55], [1.7, 0.45], [1.15, 0.3]] as Array<[number, number]>) {
+    for (const df of DF_LIST) {
+      const along = baseAlong + df;
+      for (const dr of DR_LIST) {
+        const px = J.x + ofx * along + orx * (outHalf + dr);
+        const pz = J.z + ofz * along + orz * (outHalf + dr);
+        if (!isSidewalkClear(net, w, col, null, 0, 0, px, pz, roadPad, solidPad, 6.2, true, true)) continue;
+        // Ensure overhead mast arm at y=5.65m does not clip any low building overhang
+        const gy = demAt(w, px, pz);
+        if (col && (
+          col.nearSolid(px - orx * 2.2, pz - orz * 2.2, 0.35, gy + 5.7) ||
+          col.nearSolid(px - orx * 4.3, pz - orz * 4.3, 0.35, gy + 5.7)
+        )) continue;
+        return { x: px, z: pz, rot };
+      }
     }
   }
   return null;
@@ -578,11 +593,11 @@ const BUSSTOP_SAMPLES: [number, number][] = [[0, 0], [1.8, 0], [3.8, -0.6], [3.8
 const BENCH_SAMPLES: [number, number][] = [[-0.85, 0], [0, 0], [0.85, 0]];
 const RACK_SAMPLES: [number, number][] = [[-0.65, 0.25], [0.65, 0.25]];
 
-export function buildChunkProps(
+export function* buildChunkProps(
   kit: PropKit, w: WorldData, net: RoadNet, idx: PropIndex,
   cx: number, cz: number, road: RoadChunkOut, col?: Collision | null,
   collidersOut?: PropCollider[],
-): THREE.Object3D[] {
+): Generator<void, THREE.Object3D[], void> {
   const out: THREE.Object3D[] = [];
   const key = chunkKey(cx, cz);
   const x0 = WX0 + cx * CHUNK, z0 = WZ0 + cz * CHUNK;
@@ -590,13 +605,18 @@ export function buildChunkProps(
   const rawCols: Record<string, Array<{ x: number; y: number; z: number; rot: number }>> = {
     lamp: [], signal: [], hydrant: [], bench: [], rack: [], basket: [], busstop: [], meter: [], sign: [], bollard: [],
   };
-  const emitProp = (name: string, x: number, y: number, z: number, rot: number) => {
+  const signalTiming: number[] = [];
+  const emitProp = (name: string, x: number, y: number, z: number, rot: number, signal?: [number, number]) => {
     mat4(x, y, z, rot, 1, 1, 1, lists[name]);
+    if (name === 'signal' && signal) signalTiming.push(signal[0], signal[1]);
     if (collidersOut && rawCols[name]) rawCols[name].push({ x, y, z, rot });
   };
   const placedPoles: number[] = [];
   const placedSignals: number[] = [];
   const placedLamps: number[] = [];
+  // Yields a few times per chunk: prop placement is ~50ms of work, and a single
+  // synchronous step that long stutters the frame. The scheduler resumes us.
+  let __y = 0;
 
   for (let i = 0; i < road.manholes.length; i += 3) {
     mat4(road.manholes[i], road.manholes[i + 1], road.manholes[i + 2], 0, 1, 1, 1, lists.manhole);
@@ -630,6 +650,7 @@ export function buildChunkProps(
         }
         if (!hasCross) continue;
         surfaceJunctions.push({ J, vehEnds });
+        const signalPlan = makeSignalPlan(J, vehEnds, (way) => w.rCls[way]);
 
         for (const A of vehEnds) {
           const sig = placeApproachSignal(net, w, col, J, A, vehEnds);
@@ -644,21 +665,28 @@ export function buildChunkProps(
           let sx = sig.x, sz = sig.z;
           if (!isMaskClear(road, x0, z0, sx, sz, 1.95)) {
             let fixed = false;
-            for (const extra of [0.8, 1.5]) {
-              const tx2 = sig.x + (-Math.cos(sig.rot)) * extra;
-              const tz2 = sig.z + Math.sin(sig.rot) * extra;
-              if (chunkCoord(tx2, tz2)[0] === cx && chunkCoord(tx2, tz2)[1] === cz &&
-                  !tooCloseToPlaced(placedSignals, tx2, tz2, 6.0) &&
-                  isSidewalkClear(net, w, col, road, x0, z0, tx2, tz2, 2.35, 0.55, 6.2, true, true)) {
-                sx = tx2; sz = tz2; fixed = true; break;
+            for (const [roadPad, solidPad] of [[2.35, 0.55], [1.7, 0.45], [1.15, 0.3]] as Array<[number, number]>) {
+              if (fixed) break;
+              for (const extra of [0.8, 1.5, 2.4, 3.4]) {
+                if (fixed) break;
+                for (const sgn of [1, -1]) {
+                  const tx2 = sig.x + (-Math.cos(sig.rot)) * extra * sgn;
+                  const tz2 = sig.z + Math.sin(sig.rot) * extra * sgn;
+                  if (chunkCoord(tx2, tz2)[0] === cx && chunkCoord(tx2, tz2)[1] === cz &&
+                      !tooCloseToPlaced(placedSignals, tx2, tz2, 6.0) &&
+                      isSidewalkClear(net, w, col, road, x0, z0, tx2, tz2, roadPad, solidPad, 6.2, true, true)) {
+                    sx = tx2; sz = tz2; fixed = true; break;
+                  }
+                }
               }
             }
             if (!fixed) continue;
           }
           placedSignals.push(sx, sz);
           placedPoles.push(sx, sz);
-          emitProp('signal', sx, demAt(w, sx, sz) + SIDEWALK, sz, sig.rot);
+          emitProp('signal', sx, demAt(w, sx, sz) + SIDEWALK, sz, sig.rot, [signalPlan.groups.get(A) ?? -1, signalPlan.offset]);
         }
+        if (++__y % 2 === 0) yield;
       }
     }
   }
@@ -672,6 +700,7 @@ export function buildChunkProps(
       // Near-right sidewalk for driver approaching J on arm A: along (A.dx, A.dz), right = (A.dz, -A.dx)
       // Far-right sidewalk leaving J on arm A: along (A.dx, A.dz), right = (-A.dz, A.dx)
       for (const sideSign of [1, -1]) {
+        if (++__y % 2 === 0) yield;
         const rx = sideSign > 0 ? A.dz : -A.dz;
         const rz = sideSign > 0 ? -A.dx : A.dx;
         const trim = sideSign > 0 ? A.trimNeg : A.trimPos;
@@ -709,6 +738,7 @@ export function buildChunkProps(
   // 2. OSM street furniture (raw k=0 centerline signals replaced by exact corner signals above)
   const fl = idx.furn.get(key) || [];
   for (const i of fl) {
+    if (++__y % 3 === 0) yield;
     const k = w.furn[i];
     if (k === 0) continue;
     let ox = w.furn[i + 1], oz = w.furn[i + 2];
@@ -790,6 +820,7 @@ export function buildChunkProps(
 
   // 3. Procedural mid-block sidewalk streetlights — strictly on outer sidewalks, clear of corner signals
   for (let i = 0; i < road.lamps.length; i += 4) {
+    if (++__y % 3 === 0) yield;
     const lx0 = road.lamps[i], lz0 = road.lamps[i + 2];
     const rd = roadDir(net, w, lx0, lz0, false);
     const spot = findSidewalkSpot(net, w, col, road, x0, z0, lx0, lz0, rd ? rd.nx : 0, rd ? rd.nz : 0, 2.45, 0.5, 8.4, placedPoles, 2.6, placedLamps, 11.0, placedSignals, 2.6);
@@ -814,6 +845,7 @@ export function buildChunkProps(
   };
 
   for (const jk of net.junctionsByChunk.get(key) || []) {
+    if (++__y % 2 === 0) yield;
     const J = net.junctions.get(jk)!;
     if (J.isMerge || J.minCls <= 1) continue;
     for (let f = 0; f < J.fillets.length; f++) {
@@ -852,11 +884,21 @@ export function buildChunkProps(
 
   function pzSafe(v: number) { return v; }
 
+  let signalLenses: THREE.InstancedMesh | null = null;
   for (const [name, m] of Object.entries(lists)) {
     const mesh = kit.inst(kit.g[name], kit.matProp, m, undefined, name !== 'manhole');
     if (mesh) {
       mesh.castShadow = name === 'lamp' || name === 'signal' || name === 'busstop';
       out.push(mesh);
+      if (name === 'signal') {
+        const geometry = kit.g.signalLenses.clone();
+        geometry.setAttribute('aSignal', new THREE.InstancedBufferAttribute(new Float32Array(signalTiming), 2));
+        signalLenses = kit.inst(geometry, kit.matSignalLens, m, undefined, false);
+        if (signalLenses) {
+          signalLenses.name = 'signal-lenses';
+          out.push(signalLenses);
+        }
+      }
       if (collidersOut && rawCols[name]) {
         const entries = rawCols[name];
         const arr = mesh.instanceMatrix.array as Float32Array;
@@ -910,6 +952,7 @@ export function buildChunkProps(
               x: p.x, y: p.y, z: p.z, rot: p.rot,
               radius: rad, height: hgt, broken: false,
               mesh, instanceId: idxI, origMatrix: orig,
+              ...(name === 'signal' && signalLenses ? { mesh2: signalLenses, instanceId2: idxI, origMatrix2: orig } : {}),
             });
           }
         }
@@ -919,19 +962,21 @@ export function buildChunkProps(
   return out;
 }
 
-export function buildTreeMeshes(
+export function* buildTreeMeshes(
   kit: PropKit, w: WorldData, net: RoadNet, idx: PropIndex,
   cx: number, cz: number, near: boolean, col?: Collision | null, road: RoadChunkOut | null = null,
   collidersOut?: PropCollider[],
-): THREE.Object3D[] {
+): Generator<void, THREE.Object3D[], void> {
   const out: THREE.Object3D[] = [];
   const key = chunkKey(cx, cz);
   const x0 = WX0 + cx * CHUNK, z0 = WZ0 + cz * CHUNK;
   const cM: number[] = [], cC: number[] = [], tM: number[] = [];
   const treeSites: Array<{ x: number; y: number; z: number; r: number; h: number }> = [];
+  let __y = 0;
   if (near) {
     const placedTrees: number[] = [];
     for (const i of idx.trees.get(key) || []) {
+      if (++__y % 8 === 0) yield;
       const ox = w.trees[i], oz = w.trees[i + 1], dbh = w.trees[i + 2], sp = w.trees[i + 3];
       let x = ox, z = oz;
       if (!isSidewalkClear(net, w, col, road, x0, z0, ox, oz, 1.45, 0.5, 5.5, true)) {
@@ -961,7 +1006,9 @@ export function buildTreeMeshes(
     if (p.bb[2] < x0 || p.bb[0] > x0 + CHUNK || p.bb[3] < z0 || p.bb[1] > z0 + CHUNK) continue;
     const dens = /Flagship|Nature/.test(p.type) ? 0.62 : 0.42;
     const gx0 = Math.max(p.bb[0], x0), gx1 = Math.min(p.bb[2], x0 + CHUNK), gz0 = Math.max(p.bb[1], z0), gz1 = Math.min(p.bb[3], z0 + CHUNK);
-    for (let gx = Math.floor(gx0 / step); gx * step < gx1; gx++) for (let gz = Math.floor(gz0 / step); gz * step < gz1; gz++) {
+    for (let gx = Math.floor(gx0 / step); gx * step < gx1; gx++) {
+      if (++__y % 96 === 0) yield;
+      for (let gz = Math.floor(gz0 / step); gz * step < gz1; gz++) {
       const r1 = hash2(gx, gz * 3 + 1), r2 = hash2(gx * 5 + 2, gz), r3 = hash2(gx + 9, gz + 4);
       const x = (gx + 0.5 + (r1 - 0.5) * 0.9) * step, z = (gz + 0.5 + (r2 - 0.5) * 0.9) * step;
       if (x < x0 || x >= x0 + CHUNK || z < z0 || z >= z0 + CHUNK) continue;
@@ -982,6 +1029,7 @@ export function buildTreeMeshes(
       mat4(x, y + th + cr * 0.4, z, r3 * 6.28, cr, cr * (0.8 + r1 * 0.4), cr, cM);
       const base = LEAF[Math.floor(r2 * 6.99) % LEAF.length], v = 0.7 + r1 * 0.45;
       cC.push(base[0] * v, base[1] * v, base[2] * v);
+      }
     }
   }
   const canopy = kit.inst(near ? kit.g.canopy : kit.g.canopyLow, kit.matLeaf, cM, cC, near);

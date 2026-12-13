@@ -278,6 +278,7 @@ export function makeWaterMaterial(opts: { ocean?: boolean } = {}): THREE.ShaderM
   }]);
   return new THREE.ShaderMaterial({
     uniforms,
+    side: THREE.DoubleSide,
     fog: true,
     transparent: false,
     vertexShader: /* glsl */ `

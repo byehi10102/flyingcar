@@ -8,6 +8,7 @@ interface Props {
   isMobile: boolean;
   onToggleWings: () => void;
   onResetVehicle: () => void;
+  onRepairVehicle: () => void;
 }
 
 function formatWingStatusLabel(status: WingStatus): string {
@@ -96,6 +97,7 @@ export const SupercarAvionicsHud: React.FC<Props> = ({
   isMobile,
   onToggleWings,
   onResetVehicle,
+  onRepairVehicle,
 }) => {
   const [showControls, setShowControls] = useState(() => !isMobile);
   const [showMobileMap, setShowMobileMap] = useState(false);
@@ -342,7 +344,14 @@ export const SupercarAvionicsHud: React.FC<Props> = ({
               onClick={onResetVehicle}
               className="hud-glass rounded px-2.5 py-1.5 font-rajdhani text-[11px] font-bold tracking-wider text-amber-300 uppercase hover:bg-white/15 active:scale-95 transition"
             >
-              [R] RESET
+              [R] RESET TO SPAWN
+            </button>
+            <button
+              type="button"
+              onClick={onRepairVehicle}
+              className="hud-glass rounded px-2.5 py-1.5 font-rajdhani text-[11px] font-bold tracking-wider text-emerald-300 uppercase hover:bg-white/15 active:scale-95 transition"
+            >
+              [Q] REPAIR
             </button>
             <button
               type="button"

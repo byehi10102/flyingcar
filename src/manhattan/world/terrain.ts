@@ -98,7 +98,7 @@ export function buildTerrain(w: WorldData, net: RoadNet, cx: number, cz: number,
   for (let j = 0; j <= N; j++) for (let i = 0; i <= N; i++) {
     const x = x0 + i * step, z = z0 + j * step;
     const L = landAt(w, x, z);
-    const h = demAt(w, x, z);
+    const h = net.groundRoadY(x, z);
     const o = j * (N + 1) + i;
     land[o] = L ? 1 : 0;
     if (L) any = true;
@@ -199,7 +199,7 @@ export function buildSubgrade(w: WorldData, net: RoadNet, cx: number, cz: number
   for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) {
     for (const pk of net.segsByChunk.get(chunkKey(cx + a, cz + b)) || []) {
       const r = Math.floor(pk / 65536);
-      if (w.rFlags[r] & 8) tunnelSegs.push(pk);
+      if (w.rCls[r] <= 7) tunnelSegs.push(pk);
     }
   }
   const chunkLakes = getNaturalParkLakes(w).filter(
@@ -222,8 +222,8 @@ export function buildSubgrade(w: WorldData, net: RoadNet, cx: number, cz: number
       const bx = w.rPts[(s + seg + 1) * 2], bz = w.rPts[(s + seg + 1) * 2 + 1];
       const dx = bx - ax, dz = bz - az, L2 = dx * dx + dz * dz || 1;
       let t = ((x - ax) * dx + (z - az) * dz) / L2; t = Math.max(0, Math.min(1, t));
-      if (Math.hypot(x - (ax + t * dx), z - (az + t * dz)) < net.half[r] + 34) {
-        const ty = net.y[s + seg] + (net.y[s + seg + 1] - net.y[s + seg]) * t;
+      if (Math.hypot(x - (ax + t * dx), z - (az + t * dz)) < net.halfAt(r, seg, t) + 46) {
+        const ty = Math.min(net.y[s + seg], net.y[s + seg + 1], net.deckAt(r, seg, t, x, z));
         y = Math.min(y, ty - 1.85);
       }
     }

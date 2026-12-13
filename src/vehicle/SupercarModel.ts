@@ -108,13 +108,17 @@ export class SupercarModel {
       envMap: textures.envMap,
     });
 
+    // No `transmission`: a transmissive material forces three.js to re-render the
+    // entire city into a transmission target every frame (double draw calls).
+    // Tinted glossy glass reads the same at this size without that pass.
     const canopyGlass = new THREE.MeshPhysicalMaterial({
       color: 0x111922,
       roughness: 0.06,
       metalness: 0.2,
-      transmission: 0.45,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.05,
       transparent: true,
-      opacity: 0.86,
+      opacity: 0.9,
       envMap: textures.envMap,
       envMapIntensity: 1.5,
     });

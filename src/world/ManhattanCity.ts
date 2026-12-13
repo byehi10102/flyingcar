@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { TelemetryData } from '../types/game';
 import { WorldData, loadWorld, landAt } from '../manhattan/world/data';
-import { World } from '../manhattan/world/world';
+import { World, ApproachSignalState } from '../manhattan/world/world';
 import { PropCollider } from '../manhattan/world/props';
 import { G } from '../manhattan/world/materials';
 import { hoodAt } from '../manhattan/world/hoods';
@@ -74,6 +74,10 @@ export class ManhattanCity {
     const hood = hoodAt(x, z).name.toUpperCase();
     const street = this.inner.net.nearestRoadName(x, z);
     return street ? `${hood} — ${street.toUpperCase()}` : hood;
+  }
+
+  public approachSignal(x: number, z: number, dirX: number, dirZ: number): ApproachSignalState | null {
+    return this.inner.approachSignal(x, z, dirX, dirZ);
   }
 
   /** Drivable surface: real road deck (bridges included), terrain, or water. */

@@ -167,6 +167,8 @@ export async function loadWorld(progress: (s: string, f: number) => void): Promi
   }
   tmp.forEach((v, k) => coastGrid.set(k, new Float32Array(v)));
 
+  // Remove isolated elevated structures captured by the source DEM before using it as ground.
+  const sourceH = h.slice();
   // Accentuate real Manhattan topographic relief + smooth inland rolling hills while
   // keeping coastlines, piers, and park lakes level and watertight.
   for (let j = 0; j < D.nz; j++) {
@@ -174,12 +176,28 @@ export async function loadWorld(progress: (s: string, f: number) => void): Promi
     const mj = Math.floor((gz - mx0 * 0 - mz0) / mcell);
     for (let i = 0; i < D.nx; i++) {
       const idx = j * D.nx + i;
-      const baseH = h[idx];
-      if (baseH <= 1.2) continue;
       const gx = D.x0 + (i + 0.5) * D.cell;
       const mi = Math.floor((gx - mx0) / mcell);
       const isLand = mi >= 0 && mj >= 0 && mi < mnx && mj < mnz && mask[mj * mnx + mi] === 1;
       if (!isLand) continue;
+      if (sourceH[idx] > 7) {
+        const neighbors: number[] = [];
+        for (let oz = -1; oz <= 1; oz++) for (let ox = -1; ox <= 1; ox++) {
+          if (!ox && !oz) continue;
+          const nx = i + ox, nz = j + oz;
+          if (nx < 0 || nz < 0 || nx >= D.nx || nz >= D.nz) continue;
+          const mx = Math.floor((D.x0 + (nx + 0.5) * D.cell - mx0) / mcell);
+          const mz = Math.floor((D.z0 + (nz + 0.5) * D.cell - mz0) / mcell);
+          if (mx >= 0 && mz >= 0 && mx < mnx && mz < mnz && mask[mz * mnx + mx] === 1) neighbors.push(sourceH[nz * D.nx + nx]);
+        }
+        if (neighbors.length >= 6) {
+          neighbors.sort((a, b) => a - b);
+          const median = neighbors[neighbors.length >> 1];
+          if (sourceH[idx] > median + 5) h[idx] = median;
+        }
+      }
+      const baseH = h[idx];
+      if (baseH <= 1.2) continue;
 
       // Distance to nearest shoreline (0..180m ramp so waterfront bulkheads stay untouched)
       let cd = 220;

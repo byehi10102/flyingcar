@@ -5,9 +5,23 @@ import { buildTerrain, buildSubgrade, buildOceanGeometry, makeRoadMaskTexture, b
 import { BldgBuf } from './buf';
 import { buildNear, buildFar, newProps, pickStyle, Override } from './buildings';
 import { PropKit, PropIndex, PropCollider, buildChunkProps, buildTreeMeshes } from './props';
-import { makeBuildingMaterial, makeAsphaltMaterial, makeMarkingMaterial, makeTerrainMaterial, makeCurbMaterial, makeVertexColorMaterial, makeWaterMaterial } from './materials';
+import { G, makeBuildingMaterial, makeAsphaltMaterial, makeMarkingMaterial, makeTerrainMaterial, makeCurbMaterial, makeVertexColorMaterial, makeWaterMaterial } from './materials';
 import { Collision } from './collision';
 import { resolveLandmarks, buildLandmarkMeshes, buildBridgeStructures, LandmarkInfo } from './landmarks';
+import { approachStop, makeSignalPlan, signalPhaseAt, SignalPhase } from './signals';
+
+export interface ApproachSignalState {
+  junctionKey: number;
+  junctionX: number;
+  junctionZ: number;
+  way: number;
+  group: number;
+  phase: SignalPhase;
+  x: number;
+  z: number;
+  dirX: number;
+  dirZ: number;
+}
 
 interface Chunk {
   cx: number; cz: number; key: number; mx: number; mz: number;
@@ -89,6 +103,14 @@ export class World {
     g.add(m); return m;
   }
 
+  /** Drives a builder that yields while it works, so the per-frame budget can stop
+   *  between steps instead of blocking the frame for one long synchronous call. */
+  private *drain(gen: Generator<void, THREE.Object3D[], void>, g: THREE.Group): Generator<void, void, void> {
+    let r = gen.next();
+    while (!r.done) { yield; r = gen.next(); }
+    for (const o of r.value) g.add(o);
+  }
+
   private *buildFarChunk(c: Chunk): Generator<void, void, void> {
     const g = new THREE.Group();
     this.mesh(buildSubgrade(this.w, this.net, c.cx, c.cz), this.mats.subgrade, g, false, false);
@@ -144,9 +166,9 @@ export class World {
     for (const o of this.kit.roofMeshes(props)) g.add(o);
     yield;
     const propCols: PropCollider[] = [];
-    for (const o of buildChunkProps(this.kit, this.w, this.net, this.idx, c.cx, c.cz, road, this.col, propCols)) g.add(o);
+    yield* this.drain(buildChunkProps(this.kit, this.w, this.net, this.idx, c.cx, c.cz, road, this.col, propCols), g);
     yield;
-    for (const o of buildTreeMeshes(this.kit, this.w, this.net, this.idx, c.cx, c.cz, true, this.col, road, propCols)) g.add(o);
+    yield* this.drain(buildTreeMeshes(this.kit, this.w, this.net, this.idx, c.cx, c.cz, true, this.col, road, propCols), g);
 
     // Index prop & barrier colliders into 16m spatial buckets for O(1) per-frame vehicle collision
     const pGrid = new Map<number, PropCollider[]>();
@@ -243,6 +265,53 @@ export class World {
   groundHeight(x: number, z: number, py: number, above = 2.2) { return this.net.surface(x, z, py, above); }
   terrainY(x: number, z: number) { return demAt(this.w, x, z) + SIDEWALK; }
   styleOf(i: number) { return pickStyle(this.w, i, this.overrides.get(i)); }
+
+  /** Nearest signalized approach for a vehicle's travel direction, using the rendered phase clock. */
+  approachSignal(x: number, z: number, dirX: number, dirZ: number): ApproachSignalState | null {
+    const dl = Math.hypot(dirX, dirZ);
+    if (dl < 1e-6) return null;
+    dirX /= dl; dirZ /= dl;
+    const radius = 96;
+    const [cx0, cz0] = chunkCoord(x - radius, z - radius);
+    const [cx1, cz1] = chunkCoord(x + radius, z + radius);
+    const seen = new Set<number>();
+    let best: ApproachSignalState | null = null;
+    let bestD2 = Infinity;
+    for (let cx = cx0; cx <= cx1; cx++) for (let cz = cz0; cz <= cz1; cz++) {
+      for (const jk of this.net.junctionsByChunk.get(chunkKey(cx, cz)) || []) {
+        if (seen.has(jk)) continue;
+        seen.add(jk);
+        const J = this.net.junctions.get(jk)!;
+        if (J.isMerge || J.minCls <= 1 || Math.hypot(J.x - x, J.z - z) > radius) continue;
+        const gyJ = demAt(this.w, J.x, J.z);
+        const ends = J.ends.filter((e) => {
+          const cls = this.w.rCls[e.way], fl = this.w.rFlags[e.way];
+          const ay = this.net.y[this.w.rStart[e.way] + e.k];
+          return cls >= 2 && cls <= 6 && !(fl & 8) && Math.abs(ay - gyJ) < 2.4;
+        });
+        if (ends.length < 2) continue;
+        let hasCross = false;
+        for (let a = 0; a < ends.length && !hasCross; a++) for (let b = a + 1; b < ends.length; b++) {
+          if (Math.abs(ends[a].dx * ends[b].dz - ends[a].dz * ends[b].dx) > 0.30) { hasCross = true; break; }
+        }
+        if (!hasCross) continue;
+        const plan = makeSignalPlan(J, ends, (way) => this.w.rCls[way]);
+        for (const end of ends) {
+          if (-end.dx * dirX - end.dz * dirZ < 0.65) continue;
+          const stop = approachStop(J, end);
+          const d2 = (stop.x - x) ** 2 + (stop.z - z) ** 2;
+          if (d2 >= bestD2) continue;
+          const group = plan.groups.get(end) ?? -1;
+          best = {
+            junctionKey: jk, junctionX: J.x, junctionZ: J.z, way: end.way, group,
+            phase: signalPhaseAt(G.uTime.value, plan.offset, group), ...stop,
+          };
+          bestD2 = d2;
+        }
+      }
+    }
+    return best;
+  }
 
   queryObstaclesNear(
     x: number,
