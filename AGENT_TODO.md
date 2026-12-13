@@ -29,6 +29,7 @@
 - [x] Terrain mesh, normals, `surface()` off-road fallback, portal-wall tops all read `groundRoadY` (+`SIDEWALK` where a surface is implied); prop/landmark bases use `net.groundRoadY(...) + SIDEWALK`
 - [x] Verification: `tests/sidewalk-audit.mjs` (2,533 streets/39,436 segs, `AUDIT_MODE=old` replays the pre-fix rule) — visible-band steps >0.5 m down ~28×, band-vs-street p90 1.70→0.48 m, seam >0.5 m 3,764→3,436, big lateral steps >2 m 28,408→13,040; cross-sections in `tests/sidewalk-cross-sections.png`; `road-network`/`roads`/`signals`/`city-roads-audit` tests + `vite build` pass
 - [x] Residual (data conflicts, not model bugs): duplicate ways with 7.4 m height offsets (W 155th), elevated-surface ramps where DEM sits below the ramp (Battery portal, Henry Hudson), Tudor City cliff — terrain now walls at the band edge instead of tilting the sidewalk
+- [x] Coordinate verification: `tests/verify-audit-coords.mjs` — all 440 worst-spot records pass projection round-trip, lat/lon label, street identity, rendered-land, defect-reproduction, bbox checks (table: `tests/verified-defect-coordinates.md`); `tests/minimap-correspondence.mjs` — minimap px/py (HUD + renderer code paths, full and compact) round-trip to world x/z, coordinates exist as land/road ribbon in the 3D world, minimap strokes cover points on drawn streets, land fill matches `landAt` — 44/44 (visual: `tests/minimap-correspondence.png`)
 
 ### Known shortcuts / follow-ups
 - Tunnel ceilings are not modeled in physics (`ceilingY` always null).
