@@ -624,29 +624,16 @@ export class RoadNet {
   }
 
   /**
-   * Ground height under sidewalks, terrain, junction plates and fixtures.
-   *
-   * The old rule was winner-takes-all — nearest surface street within `half + 4`, else raw
-   * DEM — which made hard road-to-terrain creases at block edges and latched onto unrelated
-   * ramps or plateau roads. Eligible surface segments now cast distance-falloff votes with a
-   * smooth upper fit (full through 5.5 m above local DEM, tapering to zero at 12 m), then blend
-   * uncovered weight back to DEM. Coverage is counted once per way so extra polyline vertices do
-   * not overpower the terrain. This avoids a single winning-road switch at stacked-deck edges.
-   * Bridge-tagged, positive-layer and bored-tunnel ways are excluded independently. The 4 m/16 m
-   * terrain meshes sample this same function at vertices, then linearly interpolate their triangles.
+   * Ground height under sidewalks, terrain, junction plates and fixtures. Blend road-grade terrain
+   * back to DEM beyond the walking area; roads stay excluded when tagged as bridges, positive-layer
+   * ways, or bored tunnels.
    */
   groundRoadY(x: number, z: number): number {
     const w = this.w, pts = w.rPts;
     const q = this.qGrid.get((Math.floor(x / 24) + 1000) * 4096 + Math.floor(z / 24) + 1000);
     const dem = demAt(w, x, z);
     if (!q || q.length === 0) return dem;
-    // Each eligible surface segment contributes a distance-falloff vote. A smooth upper fit
-    // (full through 5.5 m above DEM, zero at 12 m) replaces the old hard +6 m cutoff, so adjacent
-    // terrain samples do not switch abruptly between a high deck and DEM. Explicit bridge tags,
-    // positive OSM layers, and bored tunnels are excluded independently.
     let wSum = 0, ySum = 0, coverageSum = 0;
-    // qGrid is appended way-by-way in indexSegments(). Track each way's strongest coverage vote
-    // once, so a densely sampled polyline cannot saturate the DEM blend just by having more nodes.
     let lastRoad = -1, roadCoverage = 0;
     for (let qi = 0; qi < q.length; qi++) {
       const pk = q[qi];
@@ -665,9 +652,8 @@ export class RoadNet {
       const d = Math.sqrt(ox * ox + oz * oz);
       const half = this.halfAt(r, i, t);
       if (d > half + 14) continue;
-      const falloff = 1 - smooth(half + 6, half + 14, d);
-      if (falloff <= 0) continue;
       const deck = this.deckAt(r, i, t, x, z);
+      const falloff = 1 - smooth(half + 6, half + 14, d);
       const heightFit = 1 - smooth(5.5, 12, Math.max(0, deck - dem));
       const vote = falloff * heightFit;
       if (vote <= 0) continue;
@@ -677,9 +663,24 @@ export class RoadNet {
     }
     if (lastRoad >= 0) coverageSum += roadCoverage;
     if (wSum <= 1e-6) return dem;
-    const street = ySum / wSum;
     const coverage = Math.min(1, coverageSum);
-    return street * coverage + dem * (1 - coverage);
+    return (ySum / wSum) * coverage + dem * (1 - coverage);
+  }
+
+  /** Height on the 4 m near-terrain mesh, using its same triangle split for ground physics. */
+  terrainMeshY(x: number, z: number): number {
+    const step = 4;
+    const x0 = WX0 + Math.floor((x - WX0) / step) * step;
+    const z0 = WZ0 + Math.floor((z - WZ0) / step) * step;
+    const fx = (x - x0) / step, fz = (z - z0) / step;
+    const h = (i: number, j: number) => {
+      const gx = x0 + i * step, gz = z0 + j * step;
+      return landAt(this.w, gx, gz) ? this.groundRoadY(gx, gz) + SIDEWALK : -4;
+    };
+    const a = h(0, 0), b = h(1, 0), c = h(0, 1), d = h(1, 1);
+    return fx + fz <= 1
+      ? (1 - fx - fz) * a + fx * b + fz * c
+      : (1 - fz) * b + (1 - fx) * c + (fx + fz - 1) * d;
   }
 
   /** Surface streets share smoothed junction heights with bridge approaches. */
@@ -1013,7 +1014,7 @@ export class RoadNet {
     if (best > -1e8) return { y: best, road: bestRoad, seg: bestSeg };
     // Off-road: match the rendered sidewalk/terrain plane (groundRoadY + SIDEWALK), not raw DEM,
     // so the car rides flush on sidewalks instead of stepping onto the block-interior height.
-    return { y: landAt(w, x, z) ? this.groundRoadY(x, z) + SIDEWALK : -0.4, road: -1, seg: -1 };
+    return { y: landAt(w, x, z) ? this.terrainMeshY(x, z) : -0.4, road: -1, seg: -1 };
   }
 
   nearestRoadName(x: number, z: number): string {

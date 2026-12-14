@@ -50,6 +50,14 @@ const frontage = new RoadNet(fixture([{ pts: [0, 0, 60, 0], cls: 3 }]));
 assert.equal(frontage.groundRoadY(30, 8), 3, 'surface sidewalk stays on the local ground');
 frontage.y.fill(15); frontage.grade.fill(0);
 assert.equal(frontage.groundRoadY(30, 8), 3, 'an untagged deck 12 m above terrain cannot lift adjacent sidewalk terrain');
+
+const meshQuery = new RoadNet(fixture([{ pts: [0, 0, 60, 0], cls: 3 }]));
+meshQuery.y[meshQuery.w.rStart[0]] = 2;
+meshQuery.y[meshQuery.w.rStart[0] + 1] = 6;
+meshQuery.grade.fill(0);
+const meshSurface = meshQuery.terrainMeshY(31, 6);
+const meshGround = meshQuery.surface(31, 6, 800).y;
+close(meshGround, meshSurface, 'off-road driving follows the rendered terrain triangle, not a hidden sub-grid bump');
 // Inspect the emitted curb/slab mesh itself: its walkable top must remain on the owning road
 // deck even when the fallback terrain is 12 m lower. This guards against a terrain vote
 // accidentally flattening the actual sidewalk prism.
@@ -126,7 +134,7 @@ for (const [x, z] of [[3882.8, -8020.9], [3894.8, -8013.9], [3562.9, -9812.8]]) 
 
 // The near terrain renderer samples the ground model on a 4 m lattice, then linearly
 // interpolates its (a,c,b)/(b,c,d) triangles. Mirror that interpolation at the validated
-// West 155th/Riverside hotspots so source changes cannot reintroduce large mesh/query gaps.
+// Sidewalk hotspots so off-road physics follows the visible mesh exactly.
 function nearTerrainHeight(x, z) {
   const step = 4;
   const x0 = WX0 + Math.floor((x - WX0) / step) * step;
@@ -141,17 +149,24 @@ function nearTerrainHeight(x, z) {
     ? (1 - fx - fz) * a + fx * b + fz * c
     : (1 - fz) * b + (1 - fx) * c + (fx + fz - 1) * d;
 }
-for (const { name, x, z, maxError } of [
-  { name: 'West 155th band', x: 3882.8, z: -8020.9, maxError: 0.25 },
-  { name: 'West 155th stacked-deck transition', x: 3894.8, z: -8013.9, maxError: 0.5 },
-  { name: 'Riverside Drive approach', x: 3562.9, z: -9812.8, maxError: 1.25 },
+let offRoadMeshSamples = 0;
+for (const { name, x, z } of [
+  { name: 'West 139th Street sidewalk', x: 2950.3, z: -7072.7 },
+  { name: 'West 176th Street sidewalk', x: 4189.4, z: -9757.8 },
+  { name: 'West 155th band', x: 3882.8, z: -8020.9 },
+  { name: 'West 155th stacked-deck transition', x: 3894.8, z: -8013.9 },
+  { name: 'Riverside Drive approach', x: 3562.9, z: -9812.8 },
 ]) {
   assert.ok(landAt(world, x, z), `${name} diagnostic coordinate is rendered land`);
   const meshY = nearTerrainHeight(x, z);
-  const queryY = net.groundRoadY(x, z) + SIDEWALK;
-  assert.ok(Math.abs(meshY - queryY) < maxError,
-    `${name} near terrain triangulation tracks the production ground-height query (${meshY.toFixed(3)} vs ${queryY.toFixed(3)} m)`);
+  close(net.terrainMeshY(x, z), meshY, `${name} mesh query uses the rendered terrain triangles`);
+  const surface = net.surface(x, z, 800);
+  if (surface.road < 0) {
+    close(surface.y, meshY, `${name} physics height matches visible terrain`);
+    offRoadMeshSamples++;
+  }
 }
+assert.ok(offRoadMeshSamples > 0, 'off-road mesh/physics correspondence is exercised');
 
 const chunks = new Map();
 function chunkAt(x, z) {
