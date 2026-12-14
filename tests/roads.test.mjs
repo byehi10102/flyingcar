@@ -65,8 +65,26 @@ for (let v = 0; v < frontageMesh.n; v++) {
 }
 assert.ok(sidewalkTopYs.length > 0, 'near road chunk emits walkable sidewalk-slab top vertices');
 for (const y of sidewalkTopYs) close(y, 15 + SIDEWALK + 0.03, 'sidewalk slab top follows its own raised road deck');
+frontage.y.fill(-12); frontage.grade.fill(0);
+assert.equal(frontage.groundRoadY(30, 8), 3, 'a deep-cut untagged street cannot pull nearby sidewalk terrain below the DEM');
 frontage.y.fill(-2); frontage.grade.fill(0);
-assert.equal(frontage.groundRoadY(30, 8), -2, 'a genuine below-grade street still shapes its sidewalk');
+assert.equal(frontage.groundRoadY(30, 8), -2, 'a genuine shallow below-grade street still shapes its sidewalk');
+
+// Segment density inside a way must not give that one road extra influence over terrain.
+const densePoints = Array.from({ length: 21 }, (_, i) => [i * 3, 0]).flat();
+const compactRoads = new RoadNet(fixture([
+  { pts: [0, 0, 60, 0], cls: 3 }, { pts: [0, 16, 60, 16], cls: 3 },
+]));
+compactRoads.y.set([0, 0, 3, 3]); compactRoads.grade.fill(0);
+const denseRoads = new RoadNet(fixture([
+  { pts: densePoints, cls: 3 }, { pts: [0, 16, 60, 16], cls: 3 },
+]));
+denseRoads.y.fill(0);
+denseRoads.y[denseRoads.w.rStart[1]] = 3;
+denseRoads.y[denseRoads.w.rStart[1] + 1] = 3;
+denseRoads.grade.fill(0);
+close(denseRoads.groundRoadY(30, 8), compactRoads.groundRoadY(30, 8), 'ground blend is invariant to extra collinear road segments');
+
 const positiveLayer = new RoadNet(fixture([{ pts: [0, 0, 60, 0], cls: 3, flags: 1, layer: 1 }]));
 positiveLayer.y.fill(15); positiveLayer.grade.fill(0);
 assert.equal(positiveLayer.groundRoadY(30, 0), 3, 'positive-layer streets do not become terrain sources when bridge tags are missing');
@@ -123,6 +141,20 @@ for (const [x, z] of [[3882.8, -8020.9], [3894.8, -8013.9], [3562.9, -9812.8]]) 
     lastRoad = road;
   }
 }
+
+// Regression profile at a representative northern-Manhattan cut/deck transition. This is a
+// known model hotspot, not a claim that it matches the user's screenshot coordinates.
+const cutProbe = { x: 4462.13, z: -11644.26 };
+assert.ok(Math.abs(net.groundRoadY(cutProbe.x, cutProbe.z) - demAt(world, cutProbe.x, cutProbe.z)) < 2,
+  'a deep nearby road cannot carve a multi-metre false valley into the terrain');
+let maxHalfMetreStep = 0;
+for (let i = 1; i <= 48; i++) {
+  const z = cutProbe.z + i * 0.5;
+  maxHalfMetreStep = Math.max(maxHalfMetreStep,
+    Math.abs(net.groundRoadY(cutProbe.x, z) - net.groundRoadY(cutProbe.x, z - 0.5)));
+}
+assert.ok(maxHalfMetreStep < 0.45,
+  `northern-Manhattan ground profile stays continuous across road/DEM blending (${maxHalfMetreStep.toFixed(3)} m per 0.5 m)`);
 
 // The near terrain renderer samples the ground model on a 4 m lattice, then linearly
 // interpolates its (a,c,b)/(b,c,d) triangles. Mirror that interpolation at the validated

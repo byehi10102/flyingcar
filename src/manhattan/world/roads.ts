@@ -628,10 +628,11 @@ export class RoadNet {
    *
    * The old rule was winner-takes-all — nearest surface street within `half + 4`, else raw
    * DEM — which made hard road-to-terrain creases at block edges and latched onto unrelated
-   * ramps or plateau roads. Eligible surface segments now cast distance-falloff votes with a
-   * smooth upper fit (full through 5.5 m above local DEM, tapering to zero at 12 m), then blend
-   * uncovered weight back to DEM. Coverage is counted once per way so extra polyline vertices do
-   * not overpower the terrain. This avoids a single winning-road switch at stacked-deck edges.
+   * ramps or plateau roads. Eligible surface segments cast distance-falloff votes with a smooth
+   * two-sided elevation fit (full within 5.5 m of local DEM, tapering to zero at 12 m), then blend
+   * uncovered weight back to DEM. Both coverage and deck height are aggregated once per way, so
+   * extra polyline segments cannot overpower neighboring ways or pull terrain into deep-cut roads.
+   * This avoids a single winning-road switch at stacked-deck edges.
    * Bridge-tagged, positive-layer and bored-tunnel ways are excluded independently. The 4 m/16 m
    * terrain meshes sample this same function at vertices, then linearly interpolate their triangles.
    */
@@ -640,21 +641,28 @@ export class RoadNet {
     const q = this.qGrid.get((Math.floor(x / 24) + 1000) * 4096 + Math.floor(z / 24) + 1000);
     const dem = demAt(w, x, z);
     if (!q || q.length === 0) return dem;
-    // Each eligible surface segment contributes a distance-falloff vote. A smooth upper fit
-    // (full through 5.5 m above DEM, zero at 12 m) replaces the old hard +6 m cutoff, so adjacent
-    // terrain samples do not switch abruptly between a high deck and DEM. Explicit bridge tags,
-    // positive OSM layers, and bored tunnels are excluded independently.
+    // Surface-road height influences terrain only when its deck is locally plausible. The old
+    // one-sided fit attenuated high decks but gave a full vote to any deck below the DEM; an
+    // untagged road in a cut could therefore pull an entire neighboring block into a false valley.
+    // Aggregate both coverage and deck height once per way so a curved/densely sampled way cannot
+    // overpower a nearby street simply because its query cell contains more segments.
     let wSum = 0, ySum = 0, coverageSum = 0;
-    // qGrid is appended way-by-way in indexSegments(). Track each way's strongest coverage vote
-    // once, so a densely sampled polyline cannot saturate the DEM blend just by having more nodes.
-    let lastRoad = -1, roadCoverage = 0;
+    let lastRoad = -1, roadCoverage = 0, roadWeight = 0, roadHeightSum = 0;
     for (let qi = 0; qi < q.length; qi++) {
       const pk = q[qi];
       const r = Math.floor(pk / 65536), i = pk % 65536;
       if (r !== lastRoad) {
-        if (lastRoad >= 0) coverageSum += roadCoverage;
+        if (lastRoad >= 0 && roadWeight > 1e-6) {
+          const wayWeight = roadCoverage;
+          const wayHeight = roadHeightSum / roadWeight;
+          wSum += wayWeight;
+          ySum += wayWeight * wayHeight;
+          coverageSum += wayWeight;
+        }
         lastRoad = r;
         roadCoverage = 0;
+        roadWeight = 0;
+        roadHeightSum = 0;
       }
       if (w.rCls[r] > 7 || (w.rFlags[r] & 4) || w.rLayer[r] > 0 || isRealTunnel(w, r)) continue;
       const s = w.rStart[r] + i, ax = pts[s * 2], az = pts[s * 2 + 1];
@@ -668,14 +676,20 @@ export class RoadNet {
       const falloff = 1 - smooth(half + 6, half + 14, d);
       if (falloff <= 0) continue;
       const deck = this.deckAt(r, i, t, x, z);
-      const heightFit = 1 - smooth(5.5, 12, Math.max(0, deck - dem));
+      const heightFit = 1 - smooth(5.5, 12, Math.abs(deck - dem));
       const vote = falloff * heightFit;
       if (vote <= 0) continue;
-      wSum += vote;
-      ySum += vote * deck;
+      roadWeight += vote;
+      roadHeightSum += vote * deck;
       roadCoverage = Math.max(roadCoverage, vote);
     }
-    if (lastRoad >= 0) coverageSum += roadCoverage;
+    if (lastRoad >= 0 && roadWeight > 1e-6) {
+      const wayWeight = roadCoverage;
+      const wayHeight = roadHeightSum / roadWeight;
+      wSum += wayWeight;
+      ySum += wayWeight * wayHeight;
+      coverageSum += wayWeight;
+    }
     if (wSum <= 1e-6) return dem;
     const street = ySum / wSum;
     const coverage = Math.min(1, coverageSum);
