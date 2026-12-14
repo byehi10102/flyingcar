@@ -235,17 +235,12 @@ export function makeTerrainMaterial(ctrl: THREE.Texture, road: THREE.Texture | n
           float dist = length(vViewPosition);
           float fade = 1.0 - smoothstep(50.0, 260.0, dist);
           vec2 p = vWPos.xz;
-          float c = 0.50, s = 0.866; vec2 q = vec2(c*p.x - s*p.y, s*p.x + c*p.y);
-          vec2 sc = floor(q/1.55);
-          float slabTone = 0.86 + 0.2*h21(sc) + 0.1*vnoise(p*0.25);
-          vec3 concrete = vec3(0.50,0.49,0.47)*slabTone;
-          if (fade > 0.005) {
-            vec2 sf = fract(q/1.55);
-            float joint = (1.0 - step(0.012, sf.x*1.55)) + (1.0 - step(0.012, sf.y*1.55));
-            concrete *= (1.0 - 0.28*min(joint,1.0)*fade);
-            concrete *= 0.96 + 0.1*vnoise(p*7.0)*fade;
-            concrete *= 1.0 - 0.18*step(0.93, vnoise(p*3.7))*fade;
-          }
+          // Sidewalks are geometry, not raised flagstone props. The previous world-space tile
+          // shader made each 1.55 m cell change brightness by up to 30% and drew dark beveled-looking
+          // joints; at street level those rotated diamonds read as chunky hexagonal bumps. Keep only
+          // a very low-contrast concrete variation so a level surface still reads as level.
+          float concreteTone = 0.99 + 0.02*vnoise(p*0.22);
+          vec3 concrete = vec3(0.50,0.49,0.47)*concreteTone;
           vec3 col = concrete;
           if (ctl.r > 0.005 || ctl.g > 0.005) {
             float gb = fade > 0.005 ? vnoise(p*18.0) : 0.5;
@@ -407,17 +402,10 @@ export function makeCurbMaterial(): THREE.MeshStandardMaterial {
           float fade = 1.0 - smoothstep(50.0, 260.0, dist);
           vec2 p = vWPos.xz;
           if (vNY > 0.72 && diffuseColor.b < 0.58) {
-            float c = 0.50, s = 0.866; vec2 q = vec2(c*p.x - s*p.y, s*p.x + c*p.y);
-            vec2 sc = floor(q/1.55);
-            float slabTone = 0.86 + 0.2*h21(sc) + 0.1*vnoise(p*0.25);
-            vec3 concrete = vec3(0.50,0.49,0.47)*slabTone;
-            if (fade > 0.005) {
-              vec2 sf = fract(q/1.55);
-              float joint = (1.0 - step(0.012, sf.x*1.55)) + (1.0 - step(0.012, sf.y*1.55));
-              concrete *= (1.0 - 0.28*min(joint,1.0)*fade);
-              concrete *= 0.96 + 0.1*vnoise(p*7.0)*fade;
-              concrete *= 1.0 - 0.18*step(0.93, vnoise(p*3.7))*fade;
-            }
+            // Match the terrain's flat, low-contrast concrete; avoid dark pseudo-joints that
+            // made sidewalk slabs look beveled or raised from a low camera angle.
+            float concreteTone = 0.99 + 0.02*vnoise(p*0.22);
+            vec3 concrete = vec3(0.50,0.49,0.47)*concreteTone;
             // Subtle crisp NYC granite curb-lip highlight right along the inner curb edge (encoded in diffuseColor.g > 0.52)
             float lip = clamp((diffuseColor.g - 0.50) * 6.0, 0.0, 1.0);
             concrete = mix(concrete, vec3(0.53, 0.52, 0.50) * (0.94 + 0.10*vnoise(p*3.2)), lip * 0.65 * fade);

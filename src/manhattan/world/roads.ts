@@ -623,21 +623,63 @@ export class RoadNet {
     }
   }
 
+  /**
+   * Ground height under sidewalks, terrain, junction plates and fixtures.
+   *
+   * The old rule was winner-takes-all — nearest surface street within `half + 4`, else raw
+   * DEM — which made hard road-to-terrain creases at block edges and latched onto unrelated
+   * ramps or plateau roads. Eligible surface segments now cast distance-falloff votes with a
+   * smooth upper fit (full through 5.5 m above local DEM, tapering to zero at 12 m), then blend
+   * uncovered weight back to DEM. Coverage is counted once per way so extra polyline vertices do
+   * not overpower the terrain. This avoids a single winning-road switch at stacked-deck edges.
+   * Bridge-tagged, positive-layer and bored-tunnel ways are excluded independently. The 4 m/16 m
+   * terrain meshes sample this same function at vertices, then linearly interpolate their triangles.
+   */
   groundRoadY(x: number, z: number): number {
     const w = this.w, pts = w.rPts;
     const q = this.qGrid.get((Math.floor(x / 24) + 1000) * 4096 + Math.floor(z / 24) + 1000);
-    let nearest = Infinity, height = demAt(w, x, z);
-    for (const pk of q ?? []) {
+    const dem = demAt(w, x, z);
+    if (!q || q.length === 0) return dem;
+    // Each eligible surface segment contributes a distance-falloff vote. A smooth upper fit
+    // (full through 5.5 m above DEM, zero at 12 m) replaces the old hard +6 m cutoff, so adjacent
+    // terrain samples do not switch abruptly between a high deck and DEM. Explicit bridge tags,
+    // positive OSM layers, and bored tunnels are excluded independently.
+    let wSum = 0, ySum = 0, coverageSum = 0;
+    // qGrid is appended way-by-way in indexSegments(). Track each way's strongest coverage vote
+    // once, so a densely sampled polyline cannot saturate the DEM blend just by having more nodes.
+    let lastRoad = -1, roadCoverage = 0;
+    for (let qi = 0; qi < q.length; qi++) {
+      const pk = q[qi];
       const r = Math.floor(pk / 65536), i = pk % 65536;
-      if (w.rCls[r] > 7 || (w.rFlags[r] & 4) || isRealTunnel(w, r)) continue;
+      if (r !== lastRoad) {
+        if (lastRoad >= 0) coverageSum += roadCoverage;
+        lastRoad = r;
+        roadCoverage = 0;
+      }
+      if (w.rCls[r] > 7 || (w.rFlags[r] & 4) || w.rLayer[r] > 0 || isRealTunnel(w, r)) continue;
       const s = w.rStart[r] + i, ax = pts[s * 2], az = pts[s * 2 + 1];
       const dx = pts[(s + 1) * 2] - ax, dz = pts[(s + 1) * 2 + 1] - az;
-      const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1)));
-      const distance = Math.hypot(x - ax - dx * t, z - az - dz * t);
-      if (distance >= nearest || distance > this.halfAt(r, i, t) + 4) continue;
-      nearest = distance; height = this.deckAt(r, i, t, x, z);
+      let t = ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1);
+      t = t < 0 ? 0 : t > 1 ? 1 : t;
+      const ox = x - ax - dx * t, oz = z - az - dz * t;
+      const d = Math.sqrt(ox * ox + oz * oz);
+      const half = this.halfAt(r, i, t);
+      if (d > half + 14) continue;
+      const falloff = 1 - smooth(half + 6, half + 14, d);
+      if (falloff <= 0) continue;
+      const deck = this.deckAt(r, i, t, x, z);
+      const heightFit = 1 - smooth(5.5, 12, Math.max(0, deck - dem));
+      const vote = falloff * heightFit;
+      if (vote <= 0) continue;
+      wSum += vote;
+      ySum += vote * deck;
+      roadCoverage = Math.max(roadCoverage, vote);
     }
-    return height;
+    if (lastRoad >= 0) coverageSum += roadCoverage;
+    if (wSum <= 1e-6) return dem;
+    const street = ySum / wSum;
+    const coverage = Math.min(1, coverageSum);
+    return street * coverage + dem * (1 - coverage);
   }
 
   /** Surface streets share smoothed junction heights with bridge approaches. */
@@ -935,7 +977,6 @@ export class RoadNet {
     const q = this.qGrid.get((Math.floor(x / 24) + 1000) * 4096 + (Math.floor(z / 24) + 1000));
     let best = -1e9, bestRoad = -1, bestSeg = -1;
     let bestDistance = Infinity;
-    const terrain = demAt(w, x, z);
     if (q) {
       for (const p of q) {
         const r = Math.floor(p / 65536), i = p % 65536;
@@ -970,7 +1011,9 @@ export class RoadNet {
       }
     }
     if (best > -1e8) return { y: best, road: bestRoad, seg: bestSeg };
-    return { y: landAt(w, x, z) ? terrain + SIDEWALK : -0.4, road: -1, seg: -1 };
+    // Off-road: match the rendered sidewalk/terrain plane (groundRoadY + SIDEWALK), not raw DEM,
+    // so the car rides flush on sidewalks instead of stepping onto the block-interior height.
+    return { y: landAt(w, x, z) ? this.groundRoadY(x, z) + SIDEWALK : -0.4, road: -1, seg: -1 };
   }
 
   nearestRoadName(x: number, z: number): string {
@@ -1075,8 +1118,10 @@ export function* buildRoadChunk(net: RoadNet, cx: number, cz: number, near: bool
     const ix = Math.floor(fx), iz = Math.floor(fz);
     const tx = fx - ix, tz = fz - iz;
     const gx0 = WX0 + ix * st, gz0 = WZ0 + iz * st;
-    const h00 = demAt(w, gx0, gz0) + SIDEWALK, h10 = demAt(w, gx0 + st, gz0) + SIDEWALK;
-    const h01 = demAt(w, gx0, gz0 + st) + SIDEWALK, h11 = demAt(w, gx0 + st, gz0 + st) + SIDEWALK;
+    // Same height function as the rendered terrain mesh (groundRoadY, not raw DEM) so portal
+    // retaining-wall tops meet the ground plane without a step.
+    const h00 = groundY(gx0, gz0) + SIDEWALK, h10 = groundY(gx0 + st, gz0) + SIDEWALK;
+    const h01 = groundY(gx0, gz0 + st) + SIDEWALK, h11 = groundY(gx0 + st, gz0 + st) + SIDEWALK;
     const l00 = landAt(w, gx0, gz0), l10 = landAt(w, gx0 + st, gz0);
     const l01 = landAt(w, gx0, gz0 + st), l11 = landAt(w, gx0 + st, gz0 + st);
     const y00 = l00 ? h00 : -4.0, y10 = l10 ? h10 : -4.0;
@@ -1313,12 +1358,15 @@ export function* buildRoadChunk(net: RoadNet, cx: number, cz: number, near: bool
           const v3 = curbs.vert(pa[0], pa[3] + SIDEWALK_SURFACE_LIFT, pa[1], nxw, 0, nzw, riserCol[0], riserCol[1], riserCol[2]);
           if (sgn > 0) { curbs.tri(v0, v2, v1); curbs.tri(v0, v3, v2); } else { curbs.tri(v0, v1, v2); curbs.tri(v0, v2, v3); }
 
-          // Razor-straight 1.65m elevated sidewalk border slab (completely covers the uRoad terrain discard boundary)
+          // Razor-straight 1.65m elevated sidewalk border slab (completely covers the uRoad terrain discard boundary).
+          // Outer top follows the owning segment's curb height exactly: the walking surface must
+          // stay flush with its own street instead of re-querying whichever road happens to be
+          // nearest out here (viaduct ramps and cut roads used to yank it 5-12 m sideways).
           const tw = isBarrier ? 0.45 : SIDEWALK_BORDER_W;
           const ox0 = pa[0] + pa[4] * tw, oz0 = pa[1] + pa[5] * tw;
           const ox1 = cur[0] + cur[4] * tw, oz1 = cur[1] + cur[5] * tw;
-          const oy0 = isBarrier ? pa[3] + SIDEWALK_SURFACE_LIFT : groundY(ox0, oz0) + SIDEWALK + SIDEWALK_SURFACE_LIFT;
-          const oy1 = isBarrier ? cur[3] + SIDEWALK_SURFACE_LIFT : groundY(ox1, oz1) + SIDEWALK + SIDEWALK_SURFACE_LIFT;
+          const oy0 = pa[3] + SIDEWALK_SURFACE_LIFT;
+          const oy1 = cur[3] + SIDEWALK_SURFACE_LIFT;
           const innerCol: [number, number, number] = isBarrier ? [0.46, 0.46, 0.62] : [0.50, 0.62, 0.47];
           const outerCol: [number, number, number] = isBarrier ? [0.46, 0.46, 0.62] : [0.50, 0.49, 0.47];
           const t0 = curbs.vert(pa[0], pa[3] + SIDEWALK_SURFACE_LIFT, pa[1], 0, 1, 0, innerCol[0], innerCol[1], innerCol[2]);
@@ -1327,8 +1375,11 @@ export function* buildRoadChunk(net: RoadNet, cx: number, cz: number, near: bool
           const t3 = curbs.vert(ox0, oy0, oz0, 0, 1, 0, outerCol[0], outerCol[1], outerCol[2]);
           if (sgn > 0) { curbs.tri(t0, t3, t2); curbs.tri(t0, t2, t1); } else { curbs.tri(t0, t1, t2); curbs.tri(t0, t2, t3); }
           if (!bridge) {
-            const w0 = curbs.vert(ox0, pa[2], oz0, cur[4], 0, cur[5], riserCol[0], riserCol[1], riserCol[2]);
-            const w1 = curbs.vert(ox1, cur[2], oz1, cur[4], 0, cur[5], riserCol[0], riserCol[1], riserCol[2]);
+            // Outer wall reaches down to the terrain beside it so a cut/cliff never leaves the
+            // sidewalk prism floating above lower ground.
+            const wy0 = Math.min(pa[2], groundY(ox0, oz0)), wy1 = Math.min(cur[2], groundY(ox1, oz1));
+            const w0 = curbs.vert(ox0, wy0, oz0, cur[4], 0, cur[5], riserCol[0], riserCol[1], riserCol[2]);
+            const w1 = curbs.vert(ox1, wy1, oz1, cur[4], 0, cur[5], riserCol[0], riserCol[1], riserCol[2]);
             const w2 = curbs.vert(ox1, oy1, oz1, cur[4], 0, cur[5], riserCol[0], riserCol[1], riserCol[2]);
             const w3 = curbs.vert(ox0, oy0, oz0, cur[4], 0, cur[5], riserCol[0], riserCol[1], riserCol[2]);
             curbs.tri(w0, w1, w2); curbs.tri(w0, w2, w3);

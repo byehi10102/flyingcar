@@ -125,7 +125,7 @@ export function App() {
     physicsRef.current?.toggleWings();
   }, []);
 
-  const WORLD_BUILD_REV = 'manhattan-watertight-perf-v14';
+  const WORLD_BUILD_REV = 'manhattan-flat-sidewalks-v16';
 
   const handleResetVehicle = useCallback(() => {
     physicsRef.current?.resetToSpawn();
