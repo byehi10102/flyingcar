@@ -45,6 +45,8 @@ function nearestSeg(name, px, pz) {
 // sites: label + either explicit [way, seg, t, sgn] or a point lookup [name, x, z]
 const SITES = [
   { label: "Lexington Ave (typical flat street)", way: 5319, seg: 1, t: 0.5, sgn: 1, maxD: 18 },
+  { label: "Times Square / West 44th St (screenshot MAP 77,147)", lookup: ["West 44th Street", 77, 147], sgn: 1, maxD: 18 },
+  { label: "Times Square / West 44th St (screenshot MAP 112,155)", lookup: ["West 44th Street", 112, 155], sgn: -1, maxD: 18 },
   { label: "Audubon Ave (old: tilted prism vs expressway)", way: 15123, seg: 9, t: 0.43, sgn: 1, maxD: 18 },
   { label: "Riverside Dr (old: seam worst spot)", way: 15397, seg: 9, t: 0.38, sgn: 1, maxD: 20 },
   { label: "Riverside Dr (old: lateral crease worst spot)", lookup: ["Riverside Drive", 3562.9, -9812.8], sgn: 1, maxD: 22 },

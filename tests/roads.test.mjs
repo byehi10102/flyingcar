@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { RoadNet, buildRoadChunk, carriageWidth, laneLayout, loadWorld, demAt, chunkCoord, chunkKey, finish, PhysicsEngine } from './road-network.mjs';
+import { RoadNet, buildRoadChunk, carriageWidth, laneLayout, loadWorld, demAt, landAt, chunkCoord, chunkKey, WX0, WZ0, finish, PhysicsEngine, SIDEWALK } from './road-network.mjs';
 const close = (a, b, message) => assert.ok(Math.abs(a - b) < 0.001, `${message}: ${a} vs ${b}`);
 
 assert.equal(laneLayout(3, 1, 4, carriageWidth(3, 1, 4, 0)).parking, false, 'four travel lanes cannot also contain two parking lanes');
@@ -44,6 +44,33 @@ const overpass = new RoadNet(fixture([
 ]));
 assert.equal(overpass.twoWayNode.size, 0, 'grade-separated crossings are not joined');
 
+// A nearby deck 12 m above the DEM is not sidewalk ground, even if an incomplete source tag
+// omitted bridge=*. Preserve legitimate at-grade and cut-road frontage.
+const frontage = new RoadNet(fixture([{ pts: [0, 0, 60, 0], cls: 3 }]));
+assert.equal(frontage.groundRoadY(30, 8), 3, 'surface sidewalk stays on the local ground');
+frontage.y.fill(15); frontage.grade.fill(0);
+assert.equal(frontage.groundRoadY(30, 8), 3, 'an untagged deck 12 m above terrain cannot lift adjacent sidewalk terrain');
+// Inspect the emitted curb/slab mesh itself: its walkable top must remain on the owning road
+// deck even when the fallback terrain is 12 m lower. This guards against a terrain vote
+// accidentally flattening the actual sidewalk prism.
+const frontageMesh = finish(buildRoadChunk(frontage, ...chunkCoord(30, 0), true)).curbs;
+const sidewalkTopYs = [];
+for (let v = 0; v < frontageMesh.n; v++) {
+  const p = v * 3;
+  const isSidewalkTop = Math.abs(frontageMesh.nrm[p + 1] - 1) < 1e-6
+    && Math.abs(frontageMesh.col[p] - 0.50) < 1e-6
+    && Math.abs(frontageMesh.col[p + 1] - 0.62) < 1e-6
+    && Math.abs(frontageMesh.col[p + 2] - 0.47) < 1e-6;
+  if (isSidewalkTop) sidewalkTopYs.push(frontageMesh.pos[p + 1]);
+}
+assert.ok(sidewalkTopYs.length > 0, 'near road chunk emits walkable sidewalk-slab top vertices');
+for (const y of sidewalkTopYs) close(y, 15 + SIDEWALK + 0.03, 'sidewalk slab top follows its own raised road deck');
+frontage.y.fill(-2); frontage.grade.fill(0);
+assert.equal(frontage.groundRoadY(30, 8), -2, 'a genuine below-grade street still shapes its sidewalk');
+const positiveLayer = new RoadNet(fixture([{ pts: [0, 0, 60, 0], cls: 3, flags: 1, layer: 1 }]));
+positiveLayer.y.fill(15); positiveLayer.grade.fill(0);
+assert.equal(positiveLayer.groundRoadY(30, 0), 3, 'positive-layer streets do not become terrain sources when bridge tags are missing');
+
 const layerChange = new RoadNet(fixture([
   { pts: [0, 0, 30, 0, 60, 0], flags: 5, layer: 1 },
   { pts: [60, 0, 90, 0, 120, 0], flags: 5, layer: 2 },
@@ -86,6 +113,46 @@ for (const value of [...cornerOut.road.pos, ...cornerOut.marks.pos, ...cornerOut
 
 const world = await loadWorld(() => {});
 const net = new RoadNet(world);
+for (const [x, z] of [[3882.8, -8020.9], [3894.8, -8013.9], [3562.9, -9812.8]]) {
+  const q = net.qGrid.get((Math.floor(x / 24) + 1000) * 4096 + Math.floor(z / 24) + 1000);
+  assert.ok(q?.length, `ground query grid covers ${x},${z}`);
+  let lastRoad = -1;
+  for (const pk of q) {
+    const road = Math.floor(pk / 65536);
+    assert.ok(road >= lastRoad, 'query-grid segments stay grouped by way for per-way coverage');
+    lastRoad = road;
+  }
+}
+
+// The near terrain renderer samples the ground model on a 4 m lattice, then linearly
+// interpolates its (a,c,b)/(b,c,d) triangles. Mirror that interpolation at the validated
+// West 155th/Riverside hotspots so source changes cannot reintroduce large mesh/query gaps.
+function nearTerrainHeight(x, z) {
+  const step = 4;
+  const x0 = WX0 + Math.floor((x - WX0) / step) * step;
+  const z0 = WZ0 + Math.floor((z - WZ0) / step) * step;
+  const fx = (x - x0) / step, fz = (z - z0) / step;
+  const h = (i, j) => {
+    const gx = x0 + i * step, gz = z0 + j * step;
+    return landAt(world, gx, gz) ? net.groundRoadY(gx, gz) + SIDEWALK : -4;
+  };
+  const a = h(0, 0), b = h(1, 0), c = h(0, 1), d = h(1, 1);
+  return fx + fz <= 1
+    ? (1 - fx - fz) * a + fx * b + fz * c
+    : (1 - fz) * b + (1 - fx) * c + (fx + fz - 1) * d;
+}
+for (const { name, x, z, maxError } of [
+  { name: 'West 155th band', x: 3882.8, z: -8020.9, maxError: 0.25 },
+  { name: 'West 155th stacked-deck transition', x: 3894.8, z: -8013.9, maxError: 0.5 },
+  { name: 'Riverside Drive approach', x: 3562.9, z: -9812.8, maxError: 1.25 },
+]) {
+  assert.ok(landAt(world, x, z), `${name} diagnostic coordinate is rendered land`);
+  const meshY = nearTerrainHeight(x, z);
+  const queryY = net.groundRoadY(x, z) + SIDEWALK;
+  assert.ok(Math.abs(meshY - queryY) < maxError,
+    `${name} near terrain triangulation tracks the production ground-height query (${meshY.toFixed(3)} vs ${queryY.toFixed(3)} m)`);
+}
+
 const chunks = new Map();
 function chunkAt(x, z) {
   const [cx, cz] = chunkCoord(x, z), key = chunkKey(cx, cz);

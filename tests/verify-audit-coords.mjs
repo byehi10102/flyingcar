@@ -191,6 +191,6 @@ top.forEach((r, i) => {
 });
 lines.push("", `Verified points total: ${summary.allOk}/${checked} fully pass; visible defects listed: ${visible.length}.`,
   "", "World x/z use the game projection `lonLatToXZ` from `src/manhattan/world/data.ts`.",
-  "To revisit a spot in-game: `window.__dbg.teleport(x, z)` (dev build) or ask the agent with the lat/lon.");
+  "To revisit a spot in-game: `window.__dbg.tp(x, z, heading)` (dev build) or ask the agent with the lat/lon.");
 writeFileSync(new URL("./verified-defect-coordinates.md", import.meta.url), lines.join("\n"));
 console.error(`wrote tests/verified-defect-coordinates.md (${top.length} rows)`);

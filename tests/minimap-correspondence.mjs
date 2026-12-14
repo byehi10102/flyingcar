@@ -113,6 +113,8 @@ for (let r = 0; r < w.nR && !bridgeCtrl; r++) {
 }
 const controls = [
   { label: "Times Square (world origin 0,0)", x: 0, z: 0, kind: "control", expectLand: true, expectRoad: true },
+  { label: "Screenshot MAP 77,147 (West 44th St sidewalk)", x: 77, z: 147, kind: "control", expectLand: true, expectRoad: false },
+  { label: "Screenshot MAP 112,155 (West 44th St sidewalk)", x: 112, z: 155, kind: "control", expectLand: true, expectRoad: false },
   { label: "Central Park center", x: 1680, z: -2732, kind: "control", expectLand: true, expectRoad: false },
   { label: "Hudson River (water)", x: -2068, z: -3554, kind: "control", expectLand: false, expectRoad: false },
   bridgeCtrl,

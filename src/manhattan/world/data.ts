@@ -168,77 +168,34 @@ export async function loadWorld(progress: (s: string, f: number) => void): Promi
   tmp.forEach((v, k) => coastGrid.set(k, new Float32Array(v)));
 
   // Remove isolated elevated structures captured by the source DEM before using it as ground.
+  // Keep the supplied elevations otherwise: the DEM is already a 20 m terrain model. The old
+  // post-process amplified every inland height by 42% and layered several metre-scale sine/noise
+  // waves over the whole city. Those invented waves were smooth at map scale but made blocks and
+  // sidewalks visibly roll, especially where a road-grade sidewalk faded back into the DEM.
   const sourceH = h.slice();
-  // Accentuate real Manhattan topographic relief + smooth inland rolling hills while
-  // keeping coastlines, piers, and park lakes level and watertight.
   for (let j = 0; j < D.nz; j++) {
     const gz = D.z0 + (j + 0.5) * D.cell;
-    const mj = Math.floor((gz - mx0 * 0 - mz0) / mcell);
+    const mj = Math.floor((gz - mz0) / mcell);
     for (let i = 0; i < D.nx; i++) {
       const idx = j * D.nx + i;
       const gx = D.x0 + (i + 0.5) * D.cell;
       const mi = Math.floor((gx - mx0) / mcell);
       const isLand = mi >= 0 && mj >= 0 && mi < mnx && mj < mnz && mask[mj * mnx + mi] === 1;
-      if (!isLand) continue;
-      if (sourceH[idx] > 7) {
-        const neighbors: number[] = [];
-        for (let oz = -1; oz <= 1; oz++) for (let ox = -1; ox <= 1; ox++) {
-          if (!ox && !oz) continue;
-          const nx = i + ox, nz = j + oz;
-          if (nx < 0 || nz < 0 || nx >= D.nx || nz >= D.nz) continue;
-          const mx = Math.floor((D.x0 + (nx + 0.5) * D.cell - mx0) / mcell);
-          const mz = Math.floor((D.z0 + (nz + 0.5) * D.cell - mz0) / mcell);
-          if (mx >= 0 && mz >= 0 && mx < mnx && mz < mnz && mask[mz * mnx + mx] === 1) neighbors.push(sourceH[nz * D.nx + nx]);
-        }
-        if (neighbors.length >= 6) {
-          neighbors.sort((a, b) => a - b);
-          const median = neighbors[neighbors.length >> 1];
-          if (sourceH[idx] > median + 5) h[idx] = median;
-        }
+      if (!isLand || sourceH[idx] <= 7) continue;
+      const neighbors: number[] = [];
+      for (let oz = -1; oz <= 1; oz++) for (let ox = -1; ox <= 1; ox++) {
+        if (!ox && !oz) continue;
+        const nx = i + ox, nz = j + oz;
+        if (nx < 0 || nz < 0 || nx >= D.nx || nz >= D.nz) continue;
+        const mx = Math.floor((D.x0 + (nx + 0.5) * D.cell - mx0) / mcell);
+        const mz = Math.floor((D.z0 + (nz + 0.5) * D.cell - mz0) / mcell);
+        if (mx >= 0 && mz >= 0 && mx < mnx && mz < mnz && mask[mz * mnx + mx] === 1) neighbors.push(sourceH[nz * D.nx + nx]);
       }
-      const baseH = h[idx];
-      if (baseH <= 1.2) continue;
-
-      // Distance to nearest shoreline (0..180m ramp so waterfront bulkheads stay untouched)
-      let cd = 220;
-      const gcx = Math.floor(gx / 300), gcz = Math.floor(gz / 300);
-      for (let ox = -1; ox <= 1; ox++) {
-        for (let oz = -1; oz <= 1; oz++) {
-          const arr = coastGrid.get((gcx + ox) * 10000 + (gcz + oz));
-          if (!arr) continue;
-          for (let k = 0; k < arr.length; k += 2) {
-            const dd = Math.hypot(arr[k] - gx, arr[k + 1] - gz);
-            if (dd < cd) cd = dd;
-          }
-        }
+      if (neighbors.length >= 6) {
+        neighbors.sort((a, b) => a - b);
+        const median = neighbors[neighbors.length >> 1];
+        if (sourceH[idx] > median + 5) h[idx] = median;
       }
-      const tCoast = Math.max(0, Math.min(1, (cd - 28) / 145));
-      const inland = tCoast * tCoast * (3 - 2 * tCoast);
-      if (inland <= 0.001) continue;
-
-      // Dampen synthetic rolling hills near inland park lakes/ponds so basins stay flat
-      let lakeFade = 1;
-      for (let wi = 0; wi < water.length; wi++) {
-        const bb = water[wi].bb;
-        if (gx >= bb[0] - 80 && gx <= bb[2] + 80 && gz >= bb[1] - 80 && gz <= bb[3] + 80) {
-          const dx = Math.max(bb[0] - gx, 0, gx - bb[2]);
-          const dz = Math.max(bb[1] - gz, 0, gz - bb[3]);
-          const ld = Math.min(1, Math.hypot(dx, dz) / 80);
-          lakeFade = Math.min(lakeFade, ld * ld * (3 - 2 * ld));
-        }
-      }
-
-      // 1) Amplify real NYC hill relief (Murray Hill, Carnegie Hill, Harlem, Washington Heights)
-      const reliefGain = Math.max(0, baseH - 2.2) * 0.42 * inland;
-      // 2) Smooth long-wavelength rolling avenue & cross-street hills (zero kinks, C2 continuous)
-      const rollWave =
-        (Math.sin(gx / 215 + gz / 340) * 3.1 +
-          Math.cos(gz / 185 - gx / 290) * 2.4 +
-          (valueNoise(gx / 420 + 17.3, gz / 420 - 9.1) - 0.5) * 5.2) *
-        inland *
-        lakeFade;
-
-      h[idx] = Math.max(1.4, baseH + reliefGain + rollWave);
     }
   }
 

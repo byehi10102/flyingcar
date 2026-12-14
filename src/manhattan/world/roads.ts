@@ -627,58 +627,36 @@ export class RoadNet {
    * Ground height under sidewalks, terrain, junction plates and fixtures.
    *
    * The old rule was winner-takes-all — nearest surface street within `half + 4`, else raw
-   * DEM — which made every sidewalk surface jump: a hard road->DEM crease right at the
-   * building line (median ~0.6 m, p90 ~2.1 m, worst ~19 m across 2,023 streets) and wrong
-   * latches onto viaduct ramps / expressway cuts / plateau service roads (worst prism tilt
-   * 12.4 m). Instead, nearby street decks vote with a distance falloff that stays at full
-   * weight across the whole sidewalk band and only fades into the DEM deep inside the block,
-   * so the walking surface is flush with its street and continuous everywhere. A street only
-   * votes when its deck is coherent with the local terrain, so a ramp 12 m overhead or an
-   * expressway 10 m in a cut can never drag the sidewalk beside it.
+   * DEM — which made hard road-to-terrain creases at block edges and latched onto unrelated
+   * ramps or plateau roads. Eligible surface segments now cast distance-falloff votes with a
+   * smooth upper fit (full through 5.5 m above local DEM, tapering to zero at 12 m), then blend
+   * uncovered weight back to DEM. Coverage is counted once per way so extra polyline vertices do
+   * not overpower the terrain. This avoids a single winning-road switch at stacked-deck edges.
+   * Bridge-tagged, positive-layer and bored-tunnel ways are excluded independently. The 4 m/16 m
+   * terrain meshes sample this same function at vertices, then linearly interpolate their triangles.
    */
   groundRoadY(x: number, z: number): number {
     const w = this.w, pts = w.rPts;
     const q = this.qGrid.get((Math.floor(x / 24) + 1000) * 4096 + Math.floor(z / 24) + 1000);
     const dem = demAt(w, x, z);
     if (!q || q.length === 0) return dem;
-    // Pass 1: pick the reference street — the nearest one that fronts this point (within its
-    // own half+6 band) and never floats more than 6 m above the local ground (a viaduct ramp
-    // overhead cannot front the sidewalk beneath it, while a road graded through a cut or
-    // trench keeps its own ground even when the cut wall beside it is much higher).
-    // Falls back to the nearest street overall.
-    let refD = Infinity, refDeck = 0, refHalf = 0, refIdx = -1;
-    let nearestD = Infinity, nearestDeck = 0, nearestHalf = 0, nearestIdx = -1, any = false;
+    // Each eligible surface segment contributes a distance-falloff vote. A smooth upper fit
+    // (full through 5.5 m above DEM, zero at 12 m) replaces the old hard +6 m cutoff, so adjacent
+    // terrain samples do not switch abruptly between a high deck and DEM. Explicit bridge tags,
+    // positive OSM layers, and bored tunnels are excluded independently.
+    let wSum = 0, ySum = 0, coverageSum = 0;
+    // qGrid is appended way-by-way in indexSegments(). Track each way's strongest coverage vote
+    // once, so a densely sampled polyline cannot saturate the DEM blend just by having more nodes.
+    let lastRoad = -1, roadCoverage = 0;
     for (let qi = 0; qi < q.length; qi++) {
       const pk = q[qi];
       const r = Math.floor(pk / 65536), i = pk % 65536;
-      if (w.rCls[r] > 7 || (w.rFlags[r] & 4) || isRealTunnel(w, r)) continue;
-      const s = w.rStart[r] + i, ax = pts[s * 2], az = pts[s * 2 + 1];
-      const dx = pts[(s + 1) * 2] - ax, dz = pts[(s + 1) * 2 + 1] - az;
-      let t = ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1);
-      t = t < 0 ? 0 : t > 1 ? 1 : t;
-      const ox = x - ax - dx * t, oz = z - az - dz * t;
-      const d = Math.sqrt(ox * ox + oz * oz);
-      const half = this.halfAt(r, i, t);
-      if (d > half + 14) continue;
-      const deck = this.deckAt(r, i, t, x, z);
-      any = true;
-      if (d < nearestD) { nearestD = d; nearestDeck = deck; nearestHalf = half; nearestIdx = qi; }
-      if (d <= half + 6 && deck <= dem + 6 && d < refD) {
-        refD = d; refDeck = deck; refHalf = half; refIdx = qi;
+      if (r !== lastRoad) {
+        if (lastRoad >= 0) coverageSum += roadCoverage;
+        lastRoad = r;
+        roadCoverage = 0;
       }
-    }
-    if (!any) return dem;
-    if (refIdx < 0) { refIdx = nearestIdx; refD = nearestD; refDeck = nearestDeck; refHalf = nearestHalf; }
-    const ref = refDeck;
-    // The fronting street dominates near the curb (continuous boost, fades out by half+6) so
-    // the terrain beside a sidewalk prism stays flush with the prism's own street.
-    const boost = 1 + 8 * (1 - smooth(refHalf + 2, refHalf + 6, refD));
-    // Pass 2: falloff-weighted street blend, gated by height coherence with the reference.
-    let wSum = 0, ySum = 0, fSum = 0;
-    for (let qi = 0; qi < q.length; qi++) {
-      const pk = q[qi];
-      const r = Math.floor(pk / 65536), i = pk % 65536;
-      if (w.rCls[r] > 7 || (w.rFlags[r] & 4) || isRealTunnel(w, r)) continue;
+      if (w.rCls[r] > 7 || (w.rFlags[r] & 4) || w.rLayer[r] > 0 || isRealTunnel(w, r)) continue;
       const s = w.rStart[r] + i, ax = pts[s * 2], az = pts[s * 2 + 1];
       const dx = pts[(s + 1) * 2] - ax, dz = pts[(s + 1) * 2 + 1] - az;
       let t = ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1);
@@ -687,17 +665,21 @@ export class RoadNet {
       const d = Math.sqrt(ox * ox + oz * oz);
       const half = this.halfAt(r, i, t);
       if (d > half + 14) continue;
-      const f = 1 - smooth(half + 6, half + 14, d);
-      if (f <= 0) continue;
-      fSum += f;
+      const falloff = 1 - smooth(half + 6, half + 14, d);
+      if (falloff <= 0) continue;
       const deck = this.deckAt(r, i, t, x, z);
-      const cohesion = 1 - smooth(1.5, 4, Math.abs(deck - ref));
-      if (cohesion <= 0) continue;
-      const ww = f * cohesion * (qi === refIdx ? boost : 1);
-      wSum += ww; ySum += ww * deck;
+      const heightFit = 1 - smooth(5.5, 12, Math.max(0, deck - dem));
+      const vote = falloff * heightFit;
+      if (vote <= 0) continue;
+      wSum += vote;
+      ySum += vote * deck;
+      roadCoverage = Math.max(roadCoverage, vote);
     }
-    const street = wSum > 1e-6 ? ySum / wSum : ref;
-    return fSum >= 1 ? street : street * fSum + dem * (1 - fSum);
+    if (lastRoad >= 0) coverageSum += roadCoverage;
+    if (wSum <= 1e-6) return dem;
+    const street = ySum / wSum;
+    const coverage = Math.min(1, coverageSum);
+    return street * coverage + dem * (1 - coverage);
   }
 
   /** Surface streets share smoothed junction heights with bridge approaches. */

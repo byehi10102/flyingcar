@@ -15,5 +15,5 @@ const compiled = buildSync({
 }).outputFiles[0].text;
 const mod = { exports: {} };
 new Function('require', 'module', 'exports', compiled)(createRequire(import.meta.url), mod, mod.exports);
-export const { RoadNet, buildRoadChunk, carriageWidth, laneLayout, loadWorld, demAt, landAt, chunkCoord, chunkKey, PhysicsEngine } = mod.exports;
+export const { RoadNet, buildRoadChunk, carriageWidth, laneLayout, loadWorld, demAt, landAt, chunkCoord, chunkKey, WX0, WZ0, CHUNK, SIDEWALK, PhysicsEngine } = mod.exports;
 export const finish = (gen) => { let step; do { step = gen.next(); } while (!step.done); return step.value; };

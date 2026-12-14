@@ -1,16 +1,17 @@
 // Every-street sidewalk audit.
 //
-// Replicates the EXACT sidewalk geometry math from src/manhattan/world/roads.ts:
-//   1. the 1.65 m geometric sidewalk prism built by wallSide() for cls 3..7 surface streets
-//      (inner top = deckAt + SIDEWALK, outer top = groundRoadY(outer) + SIDEWALK)
-//   2. the terrain sidewalk plane built by buildTerrain() (height = groundRoadY + SIDEWALK
-//      sampled on the 4 m grid; groundRoadY = nearest surface road deck within half+4 else raw DEM)
-// and measures, for every drawn segment on every street:
-//   - tilt      : outer edge height - inner (curb) height  -> prism not flat
-//   - jump      : consecutive outer-edge samples           -> bumpy prism
-//   - crease    : height jump where groundRoadY flips road->DEM along a lateral ray
-//   - bandDelta : terrain height vs own road deck at lateral offsets (sidewalk vs street)
-//   - cause     : which source produced the height (own road / other road / DEM)
+// Replicates the sidewalk geometry math from src/manhattan/world/roads.ts across every drawable
+// street (the road-edge prism and the terrain sidewalk band sampled on 1 m lateral rays).
+// `groundRoadY` blends the fronting street deck into the supplied 20 m DEM; loadWorld deliberately
+// no longer adds synthetic rolling waves or inflates the DEM, which had made otherwise smooth
+// sidewalks undulate across every inland block.
+// Measures, for every drawn segment on every street:
+//   - tilt      : outer edge height - inner (curb) height  -> prism not flush/level
+//   - jump      : consecutive outer-edge samples          -> bumpy prism
+//   - crease    : consecutive one-metre ground steps, split into sidewalk band (half..half+6)
+//                 and deeper fade zone
+//   - bandDelta : terrain height vs own road deck at offsets -> sidewalk/street mismatch
+//   - cause     : diagnostic nearest-source tag (own road / other road / DEM)
 import { writeFileSync } from 'node:fs';
 import { RoadNet, loadWorld, demAt, landAt } from './road-network.mjs';
 
@@ -166,7 +167,7 @@ const recordCause = (s, info, ownR, which = 'cause') => {
 let totalSegs = 0, prismSegs = 0, skippedOverlap = 0;
 
 // global distributions
-const dist = { tilt: [], excess: [], crease: [], bandRoad: [], bandDem: [], bandOther: [], prop: [] };
+const dist = { tilt: [], excess: [], crease: [], visibleCrease: [], fadeCrease: [], bandRoad: [], bandDem: [], bandOther: [], prop: [] };
 const pct = (arr, p) => { if (!arr.length) return null; const s = [...arr].sort((a, b) => a - b); return +s[Math.min(s.length - 1, Math.floor(p * s.length))].toFixed(3); };
 const hist = (arr, edges) => { const h = {}; for (const e of edges) h['le' + e] = 0; h.gt = 0; for (const v of arr) { const e = edges.find((x) => Math.abs(v) <= x); if (e === undefined) h.gt++; else h['le' + e]++; } return h; };
 
@@ -272,13 +273,16 @@ for (let r = 0; r < w.nR; r++) {
         const info = groundInfo(px, pz);
         laterals.push({ d, ...info });
       }
-      // lateral step: consecutive 1 m samples along the ray — any jump is a visible
-      // crease/ledge in the walking plane (source-agnostic pure geometry metric)
+      // One-metre height steps along the lateral ray. Separate the sidewalk-facing band
+      // (half..half+6) from the deeper transition zone so a true sidewalk metric is available.
       for (let j = 1; j < laterals.length; j++) {
         const a = laterals[j - 1], b = laterals[j];
         const step = Math.abs(b.height - a.height);
         if (step > 0.15) {
-          dist.crease.push(+step.toFixed(4));
+          const sampledStep = +step.toFixed(4);
+          dist.crease.push(sampledStep);
+          if (b.d <= h + 6) dist.visibleCrease.push(sampledStep);
+          else dist.fadeCrease.push(sampledStep);
           st.creases++;
           bump(st, 'maxCrease', 'worstCrease', step, {
             x: +(cx + ox * b.d).toFixed(1), z: +(cz + oz * b.d).toFixed(1),
@@ -355,10 +359,40 @@ agg.distributions = {
   prismExcessWaviness: { n: dist.excess.length, p50: pct(dist.excess, 0.5), p90: pct(dist.excess, 0.9), p99: pct(dist.excess, 0.99), p999: pct(dist.excess, 0.999), max: pct(dist.excess, 1), hist: hist(dist.excess, [0.03, 0.08, 0.25, 1]) },
   crease: { n: dist.crease.length, p50: pct(dist.crease, 0.5), p90: pct(dist.crease, 0.9), p99: pct(dist.crease, 0.99), max: pct(dist.crease, 1), hist: hist(dist.crease, [0.05, 0.15, 0.5, 2]) },
   bandDeltaOwnStreet: { n: dist.bandRoad.length, p50: pct(dist.bandRoad, 0.5), p90: pct(dist.bandRoad, 0.9), p99: pct(dist.bandRoad, 0.99), max: pct(dist.bandRoad, 1) },
+  streetSideSteps: {
+    over015m: dist.crease.length,
+    over05m: dist.crease.filter((step) => step > 0.5).length,
+    over2m: dist.crease.filter((step) => step > 2).length,
+  },
+  visibleBandSteps: {
+    over015m: dist.visibleCrease.length,
+    over05m: dist.visibleCrease.filter((step) => step > 0.5).length,
+    over2m: dist.visibleCrease.filter((step) => step > 2).length,
+  },
+  fadeZoneSteps: {
+    over015m: dist.fadeCrease.length,
+    over05m: dist.fadeCrease.filter((step) => step > 0.5).length,
+    over2m: dist.fadeCrease.filter((step) => step > 2).length,
+  },
   bandDeltaDem: { n: dist.bandDem.length, p50: pct(dist.bandDem, 0.5), p90: pct(dist.bandDem, 0.9), p99: pct(dist.bandDem, 0.99), max: pct(dist.bandDem, 1) },
   bandDeltaOtherRoad: { n: dist.bandOther.length, p50: pct(dist.bandOther, 0.5), p90: pct(dist.bandOther, 0.9), p99: pct(dist.bandOther, 0.99), max: pct(dist.bandOther, 1) },
   propBaseOffset: { n: dist.prop.length, p50: pct(dist.prop, 0.5), p90: pct(dist.prop, 0.9), p99: pct(dist.prop, 0.99), max: pct(dist.prop, 1) },
 };
+
+// Regression guard on all street-side ground rays across the complete drawable network. The report
+// separately lists the visible sidewalk band and the deeper fade zone; count >0.15 m steps, then
+// cap clearly visible (>0.5 m) and severe (>2 m) ledges over the full ray.
+if (MODE === 'new') {
+  const steps = agg.distributions.streetSideSteps;
+  const visible = agg.distributions.visibleBandSteps;
+  if (
+    rows.length < 2500 || totalSegs < 39000 ||
+    steps.over05m > 75000 || steps.over2m > 8500 ||
+    visible.over05m > 5000 || visible.over2m > 1300
+  ) {
+    throw new Error(`network sidewalk grade regression: ${JSON.stringify({ streets: rows.length, totalSegs, steps, visible })}`);
+  }
+}
 
 console.log(JSON.stringify(agg, null, 2));
 writeFileSync(new URL(MODE === 'old' ? './sidewalk-audit-report.old.json' : './sidewalk-audit-report.json', import.meta.url), JSON.stringify({ agg, rows }, null, 2));

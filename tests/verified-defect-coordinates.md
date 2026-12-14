@@ -7,33 +7,33 @@ defect value reproduces with current code (R5), inside Manhattan bbox (R6).
 
 | # | Street | Defect | Value (m) | Lat | Lon | World x | World z | Dist to street (m) | Checks |
 |---|--------|--------|-----------|-----|-----|---------|---------|--------------------|--------|
-| 1 | West 155th Street | lateral step @11m | 19.49 | 40.83018 | -73.9394 | 3892 | -8015.5 | 10.97 | all pass |
-| 2 | 1st Avenue | lateral step @8.8m | 12.62 | 40.80218 | -73.93124 | 4580.4 | -4906.3 | 8.09 | all pass |
-| 3 | 1st Avenue | band vs deck @10.8m | 12.6 | 40.80219 | -73.93126 | 4578.7 | -4907.3 | 8.13 | all pass |
-| 4 | Audubon Avenue | prism seam | -9.7 | 40.84702 | -73.93351 | 4388.9 | -9885.3 | 3.02 | all pass |
-| 5 | cls1#15784 | lateral step @8.3m | 9.3 | 40.8487 | -73.94325 | 3567.2 | -10072.1 | 8.26 | all pass |
-| 6 | Audubon Avenue | lateral step @6.3m | -9.26 | 40.84683 | -73.93364 | 4378 | -9864.7 | 6.3 | all pass |
-| 7 | Trans-Manhattan Expressway | lateral step @10m | 9.12 | 40.8468 | -73.93361 | 4380.5 | -9861.7 | 9.93 | all pass |
-| 8 | cls1#16391 | lateral step @8.3m | 8.35 | 40.84994 | -73.94301 | 3586.9 | -10209.7 | 1.33 | all pass |
-| 9 | West 155th Street | prism seam | -7.572 | 40.83385 | -73.94838 | 3134.1 | -8423.3 | 6.08 | all pass |
-| 10 | Riverside Drive | prism seam | 7.37 | 40.83136 | -73.94947 | 3042 | -8146.4 | 9.59 | all pass |
-| 11 | FDR Drive | lateral step @6m | -7.25 | 40.70286 | -74.00847 | -1939 | 6123.3 | 4.83 | all pass |
-| 12 | cls1#11882 | lateral step @11m | -6.22 | 40.79763 | -73.91991 | 5537.3 | -4400.9 | 4.12 | all pass |
-| 13 | East 42nd Street | prism seam | 5.848 | 40.74897 | -73.97041 | 1274.3 | 1003.1 | 7.8 | all pass |
-| 14 | 1st Avenue | prism seam | -5.179 | 40.74815 | -73.97044 | 1271.2 | 1094.3 | 4.6 | all pass |
-| 15 | Adam Clayton Powell Jr. Boulevard | prism seam | -5.053 | 40.82788 | -73.93504 | 4260.2 | -7760 | 3.59 | all pass |
-| 16 | Adam Clayton Powell Jr. Boulevard | lateral step @7.3m | 5.05 | 40.82786 | -73.93505 | 4259 | -7758.5 | 3.85 | all pass |
-| 17 | 1st Avenue Tunnel | prism seam | 4.944 | 40.74815 | -73.97044 | 1271.3 | 1094.1 | 4.61 | all pass |
-| 18 | cls1#15838 | lateral step @7.3m | 4.94 | 40.8451 | -73.94334 | 3559.3 | -9672.1 | 7.29 | all pass |
-| 19 | Lincoln Tunnel Expressway | lateral step @9m | 3.98 | 40.75475 | -73.99723 | -990.2 | 361.2 | 8.64 | all pass |
-| 20 | West 35th Street | lateral step @8.8m | -3.97 | 40.75475 | -73.99723 | -990.6 | 360.8 | 8.47 | all pass |
-| 21 | West 134th Street | prism seam | 3.869 | 40.82045 | -73.95789 | 2331.3 | -6934.6 | 4.74 | all pass |
-| 22 | East 49th Street | prism seam | 3.849 | 40.75272 | -73.96521 | 1713.1 | 585.8 | 5.23 | all pass |
-| 23 | cls1#15882 | lateral step @6m | 3.81 | 40.8466 | -73.93181 | 4532.8 | -9839.5 | 5.03 | all pass |
-| 24 | cls7#14672 | prism seam | -3.762 | 40.82034 | -73.9579 | 2330.2 | -6923.3 | 4.44 | all pass |
-| 25 | West 35th Street | prism seam | -3.729 | 40.75476 | -73.99734 | -999.3 | 360 | 4.94 | all pass |
+| 1 | West 155th Street | prism seam | -15.75 | 40.83022 | -73.93952 | 3882.1 | -8019.7 | 9.79 | all pass |
+| 2 | West 155th Street | band vs deck @11.1m | -15.31 | 40.83021 | -73.93947 | 3885.9 | -8019.1 | 11.13 | all pass |
+| 3 | Queensboro Bridge | prism seam | -13.652 | 40.75999 | -73.96192 | 1990.4 | -220.8 | 3.98 | all pass |
+| 4 | cls1#12177 | band vs deck @7m | -12.48 | 40.80158 | -73.93171 | 4541.4 | -4839.4 | 6.98 | all pass |
+| 5 | Riverside Drive West | prism seam | -10.54 | 40.83761 | -73.94794 | 3171 | -8841.1 | 8.39 | all pass |
+| 6 | Washington Bridge | prism seam | -9.841 | 40.84761 | -73.92947 | 4730 | -9951.6 | 6.5 | all pass |
+| 7 | cls1#13950 | lateral step @10m | -9.31 | 40.79772 | -73.92029 | 5505.2 | -4410.9 | 10.03 | all pass |
+| 8 | Manhattan Bridge | band vs deck @9.2m | -9.03 | 40.7144 | -73.99449 | -758.6 | 4841.7 | 3.86 | all pass |
+| 9 | Manhattan Bridge | prism seam | -8.936 | 40.71436 | -73.99468 | -775.1 | 4846.6 | 3.8 | all pass |
+| 10 | West 155th Street | lateral step @11.1m | 8.58 | 40.83023 | -73.93951 | 3882.8 | -8020.9 | 11.18 | all pass |
+| 11 | Riverside Drive West | lateral step @10.8m | -8.04 | 40.83761 | -73.94763 | 3196.8 | -8840.4 | 10.76 | all pass |
+| 12 | cls1#13431 | band vs deck @5.3m | -7.78 | 40.79738 | -73.92148 | 5404.5 | -4372.6 | 5.3 | all pass |
+| 13 | Riverside Drive | prism seam | -7.377 | 40.85187 | -73.94191 | 3680.3 | -10424 | 6.64 | all pass |
+| 14 | Edgecombe Avenue | prism seam | -7.364 | 40.83376 | -73.9385 | 3967.7 | -8412.6 | 5.92 | all pass |
+| 15 | FDR Drive | lateral step @6m | -7.35 | 40.70286 | -74.00847 | -1939 | 6123.3 | 4.83 | all pass |
+| 16 | West 218th Street | prism seam | -7.324 | 40.87309 | -73.91841 | 5663.5 | -12780.2 | 7.92 | all pass |
+| 17 | Indian Road | prism seam | -7.153 | 40.87302 | -73.91856 | 5651.3 | -12773.2 | 6.06 | all pass |
+| 18 | cls1#13431 | lateral step @6.3m | -7.05 | 40.79735 | -73.92146 | 5406.7 | -4370 | 6.35 | all pass |
+| 19 | Overlook Terrace | lateral step @7.3m | -6.98 | 40.85672 | -73.93478 | 4282.2 | -10963.2 | 7.25 | all pass |
+| 20 | Margaret Corbin Drive | lateral step @10.3m | -6.96 | 40.8598 | -73.93291 | 4440.1 | -11304.8 | 10.36 | all pass |
+| 21 | Edgecombe Avenue | lateral step @8.3m | -6.74 | 40.8339 | -73.9383 | 3985.1 | -8428.9 | 8.27 | all pass |
+| 22 | Chittenden Avenue | prism seam | -6.634 | 40.85575 | -73.93882 | 3940.6 | -10855 | 6.01 | all pass |
+| 23 | cls1#13432 | lateral step @7.3m | -6.6 | 40.79747 | -73.9213 | 5420.2 | -4382.9 | 7.25 | all pass |
+| 24 | Chittenden Avenue | lateral step @9.4m | -6.53 | 40.85502 | -73.93944 | 3888.2 | -10774.6 | 9.42 | all pass |
+| 25 | Fort Tryon Place | prism seam | -6.522 | 40.86326 | -73.93191 | 4524 | -11689.1 | 5.98 | all pass |
 
-Verified points total: 440/440 fully pass; visible defects listed: 155.
+Verified points total: 303/303 fully pass; visible defects listed: 123.
 
 World x/z use the game projection `lonLatToXZ` from `src/manhattan/world/data.ts`.
-To revisit a spot in-game: `window.__dbg.teleport(x, z)` (dev build) or ask the agent with the lat/lon.
+To revisit a spot in-game: `window.__dbg.tp(x, z, heading)` (dev build) or ask the agent with the lat/lon.
