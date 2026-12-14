@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { WorldData, hash2, demAt } from './data';
+import { WorldData, hash2, demAt, landAt } from './data';
 import { BldgBuf } from './buf';
 import { hoodAt, HoodKind } from './hoods';
 import { SIDEWALK } from './roads';
@@ -141,6 +141,50 @@ export function pointInPoly(x: number, z: number, r: ArrayLike<number>, n: numbe
   return c;
 }
 
+/**
+ * True for a footprint that is materially over water, rather than merely touching
+ * a coarse coastline-mask cell at one corner. Large footprints are sampled on the
+ * same 4 m lattice as the land mask; tiny footprints use their interior centroid.
+ */
+export function footprintHasWaterOverlap(w: WorldData, i: number): boolean {
+  const n = w.bN[i], s = w.bStart[i];
+  if (n < 3) return false;
+  const ring = w.bPts.subarray(s * 2, (s + n) * 2);
+  let twiceArea = 0, cxSum = 0, czSum = 0, meanX = 0, meanZ = 0;
+  for (let k = 0; k < n; k++) {
+    const j = (k + 1) % n;
+    const x = ring[k * 2], z = ring[k * 2 + 1], nx = ring[j * 2], nz = ring[j * 2 + 1];
+    const cross = x * nz - nx * z;
+    twiceArea += cross;
+    cxSum += (x + nx) * cross;
+    czSum += (z + nz) * cross;
+    meanX += x; meanZ += z;
+  }
+  meanX /= n; meanZ /= n;
+  let cx = meanX, cz = meanZ;
+  if (Math.abs(twiceArea) > 1e-4) {
+    const px = cxSum / (3 * twiceArea), pz = czSum / (3 * twiceArea);
+    if (pointInPoly(px, pz, ring, n)) { cx = px; cz = pz; }
+  }
+  const centroidInside = pointInPoly(cx, cz, ring, n);
+  if (centroidInside && !landAt(w, cx, cz)) return true;
+
+  const x0 = w.bBB[i * 4], z0 = w.bBB[i * 4 + 1], x1 = w.bBB[i * 4 + 2], z1 = w.bBB[i * 4 + 3];
+  const step = 4;
+  const firstX = Math.floor(x0 / step) * step + step * 0.5;
+  const firstZ = Math.floor(z0 / step) * step + step * 0.5;
+  let samples = 0, water = 0;
+  for (let z = firstZ; z < z1; z += step) for (let x = firstX; x < x1; x += step) {
+    if (!pointInPoly(x, z, ring, n)) continue;
+    samples++;
+    if (!landAt(w, x, z)) water++;
+  }
+  // A single coarse cell is not enough evidence for a small, coast-adjacent footprint.
+  // For broader footprints, remove those with a clear water overlap instead of letting
+  // their full height, roof props, or collision proxy float beyond the shoreline.
+  return samples >= 12 && water / samples > 0.05;
+}
+
 export interface RoofProps { box: number[]; tank: number[]; mast: number[]; dish: number[] }
 export const newProps = (): RoofProps => ({ box: [], tank: [], mast: [], dish: [] });
 
@@ -183,6 +227,7 @@ function addRoof(B: BldgBuf, ring: ArrayLike<number>, n: number, y: number, roof
 
 /** Detailed (near) building: facade walls, parapet, roof and rooftop equipment. */
 export function buildNear(w: WorldData, i: number, B: BldgBuf, props: RoofProps, ov?: Override, styleOverride?: Style): { base: number; top: number } {
+  if (ov?.hidden) return { base: 0, top: 0 };
   const n = w.bN[i], s = w.bStart[i];
   const ring = w.bPts.subarray(s * 2, (s + n) * 2);
   const st = styleOverride ?? pickStyle(w, i, ov);
@@ -256,6 +301,7 @@ function genRoofProps(w: WorldData, i: number, ring: ArrayLike<number>, n: numbe
 
 /** Far-LOD building: simplified footprint, same facade attributes so the shader fades smoothly between LODs. */
 export function buildFar(w: WorldData, i: number, B: BldgBuf, ov?: Override, styleOverride?: Style) {
+  if (ov?.hidden) return;
   const n0 = w.bN[i], s = w.bStart[i];
   const raw = w.bPts.subarray(s * 2, (s + n0) * 2);
   const H = ov?.h ?? w.bH[i];

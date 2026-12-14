@@ -631,7 +631,7 @@ export function* buildChunkProps(
     for (let jb = -1; jb <= 1; jb++) {
       for (const jk of net.junctionsByChunk.get(chunkKey(cx + ja, cz + jb)) || []) {
         const J = net.junctions.get(jk)!;
-        if (J.isMerge || J.minCls <= 1) continue;
+        if (J.isMerge) continue;
         if (J.x < x0 - 44 || J.x > x0 + CHUNK + 44 || J.z < z0 - 44 || J.z > z0 + CHUNK + 44) continue;
         const gyJ = demAt(w, J.x, J.z);
         const vehEnds: JEnd[] = [];
@@ -847,7 +847,7 @@ export function* buildChunkProps(
   for (const jk of net.junctionsByChunk.get(key) || []) {
     if (++__y % 2 === 0) yield;
     const J = net.junctions.get(jk)!;
-    if (J.isMerge || J.minCls <= 1) continue;
+    if (J.isMerge) continue;
     for (let f = 0; f < J.fillets.length; f++) {
       const F = J.fillets[f];
       if (F.noFurn || hash2(jk % 100003, f) > 0.55) continue;

@@ -3,7 +3,7 @@ import { WorldData, demAt, landAt } from './data';
 import { RoadNet, CHUNK, WX0, WZ0, CNX, CNZ, chunkKey, chunkCoord, buildRoadChunk, RoadChunkOut, SIDEWALK } from './roads';
 import { buildTerrain, buildSubgrade, buildOceanGeometry, makeRoadMaskTexture, buildWaterAndPiers } from './terrain';
 import { BldgBuf } from './buf';
-import { buildNear, buildFar, newProps, pickStyle, Override } from './buildings';
+import { buildNear, buildFar, newProps, pickStyle, footprintHasWaterOverlap, Override } from './buildings';
 import { PropKit, PropIndex, PropCollider, buildChunkProps, buildTreeMeshes } from './props';
 import { G, makeBuildingMaterial, makeAsphaltMaterial, makeMarkingMaterial, makeTerrainMaterial, makeCurbMaterial, makeVertexColorMaterial, makeWaterMaterial } from './materials';
 import { Collision } from './collision';
@@ -65,6 +65,12 @@ export class World {
     progress('Resolving landmarks on real footprints', 0.66);
     const lm = resolveLandmarks(w);
     this.overrides = lm.overrides; this.landmarks = lm.list;
+    progress('Removing buildings that materially overlap water', 0.7);
+    for (let i = 0; i < w.nB; i++) {
+      if (!footprintHasWaterOverlap(w, i)) continue;
+      const existing = this.overrides.get(i);
+      this.overrides.set(i, { ...existing, hidden: true });
+    }
     progress('Generating collision proxies', 0.74);
     this.col = new Collision(w, this.overrides);
     progress('Constructing landmark & bridge models', 0.82);
@@ -262,7 +268,7 @@ export class World {
 
   pendingNear(): number { let n = 0; for (const t of this.tasks) if (t.kind === 'near') n++; return n; }
 
-  groundHeight(x: number, z: number, py: number, above = 2.2) { return this.net.surface(x, z, py, above); }
+  groundHeight(x: number, z: number, py: number, above = 2.2, below = above) { return this.net.surface(x, z, py, above, below); }
   terrainY(x: number, z: number) { return demAt(this.w, x, z) + SIDEWALK; }
   styleOf(i: number) { return pickStyle(this.w, i, this.overrides.get(i)); }
 
@@ -282,7 +288,7 @@ export class World {
         if (seen.has(jk)) continue;
         seen.add(jk);
         const J = this.net.junctions.get(jk)!;
-        if (J.isMerge || J.minCls <= 1 || Math.hypot(J.x - x, J.z - z) > radius) continue;
+        if (J.isMerge || Math.hypot(J.x - x, J.z - z) > radius) continue;
         const gyJ = demAt(this.w, J.x, J.z);
         const ends = J.ends.filter((e) => {
           const cls = this.w.rCls[e.way], fl = this.w.rFlags[e.way];

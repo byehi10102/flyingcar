@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { RoadNet, buildRoadChunk, carriageWidth, laneLayout, loadWorld, demAt, landAt, chunkCoord, chunkKey, WX0, WZ0, finish, PhysicsEngine, SIDEWALK } from './road-network.mjs';
+import * as THREE from 'three';
+import { RoadNet, buildRoadChunk, carriageWidth, laneLayout, loadWorld, demAt, landAt, footprintHasWaterOverlap, buildNear, buildFar, BldgBuf, Collision, chunkCoord, chunkKey, WX0, WZ0, finish, PhysicsEngine, SIDEWALK } from './road-network.mjs';
 const close = (a, b, message) => assert.ok(Math.abs(a - b) < 0.001, `${message}: ${a} vs ${b}`);
 
 assert.equal(laneLayout(3, 1, 4, carriageWidth(3, 1, 4, 0)).parking, false, 'four travel lanes cannot also contain two parking lanes');
@@ -43,6 +44,12 @@ const overpass = new RoadNet(fixture([
   { pts: [0, 0, 60, 0] }, { pts: [30, -30, 30, 30], flags: 5, layer: 1 },
 ]));
 assert.equal(overpass.twoWayNode.size, 0, 'grade-separated crossings are not joined');
+const sharedGradeNode = new RoadNet(fixture([
+  { pts: [0, 0, 30, 0, 60, 0], cls: 3 },
+  { pts: [30, -30, 30, 0, 30, 30], cls: 3, layer: 1 },
+]));
+assert.equal([...sharedGradeNode.junctions.values()][0]?.isMerge, true,
+  'a nonzero-layer arm passing through a shared node does not create an at-grade intersection');
 
 // A nearby deck 12 m above the DEM is not sidewalk ground, even if an incomplete source tag
 // omitted bridge=*. Preserve legitimate at-grade and cut-road frontage.
@@ -131,6 +138,54 @@ for (const value of [...cornerOut.road.pos, ...cornerOut.marks.pos, ...cornerOut
 
 const world = await loadWorld(() => {});
 const net = new RoadNet(world);
+
+// Waterfront footprints that materially extend over the water mask are hidden from both
+// rendering and building collision proxies by the World constructor. Keep a tiny shoreline
+// footprint whose coarse samples are ambiguous instead of deleting it on one water cell.
+for (const id of [2946, 3529, 37947]) {
+  assert.equal(footprintHasWaterOverlap(world, id), true, `water-overlapping building ${id} is filtered`);
+}
+assert.equal(footprintHasWaterOverlap(world, 43930), false, 'a small coast-adjacent land footprint survives coarse-mask noise');
+const filteredBuilding = 2946;
+const emptyRoofProps = { box: [], tank: [], mast: [], dish: [] };
+const nearBuildingBuffer = new BldgBuf();
+const farBuildingBuffer = new BldgBuf();
+buildNear(world, filteredBuilding, nearBuildingBuffer, emptyRoofProps, { hidden: true });
+buildFar(world, filteredBuilding, farBuildingBuffer, { hidden: true });
+assert.equal(nearBuildingBuffer.n, 0, 'a water-overlapping footprint emits no near-LOD building geometry');
+assert.equal(farBuildingBuffer.n, 0, 'a water-overlapping footprint emits no far-LOD building geometry');
+const filteredCollision = new Collision(world, new Map([[filteredBuilding, { hidden: true }]]));
+assert.equal(filteredCollision.polys[filteredBuilding].length, 0,
+  'a water-overlapping footprint has no building collision proxy');
+
+// The reported coordinate frame is provisional. Exercise the decoded candidate crossing and
+// its nearby feeder fork by geometry; do not infer geographic street names from this projection.
+const nearestJunction = (x, z) => [...net.junctions.values()]
+  .map((J) => ({ J, d: Math.hypot(J.x - x, J.z - z) }))
+  .sort((a, b) => a.d - b.d)[0];
+const candidateSurfaceCrossing = nearestJunction(891.6, 1323.8);
+assert.ok(candidateSurfaceCrossing.d < 0.5, 'candidate crossing maps to the decoded source node');
+assert.ok(candidateSurfaceCrossing.J.minCls <= 1, 'candidate includes a connected class 0/1 highway-link arm');
+assert.equal(candidateSurfaceCrossing.J.isMerge, false, 'at-grade street crossing is not downgraded by the class 0/1 link');
+assert.ok(candidateSurfaceCrossing.J.ends.every((e) => world.rLayer[e.way] === 0
+  && (world.rFlags[e.way] & 12) === 0), 'candidate arms are at grade, not a bridge/tunnel crossing');
+const feederFork = nearestJunction(911.6, 1328.6);
+assert.ok(feederFork.d < 0.5, 'nearby feeder fork maps to the decoded source node');
+assert.ok(feederFork.J.ends.every((e) => world.rCls[e.way] <= 1), 'the feeder fork contains only class 0/1 arms');
+assert.equal(feederFork.J.isMerge, true, 'a non-crossing class 0/1 feeder split remains a merge');
+const isAtGradeStreetArm = (J, e) => world.rCls[e.way] >= 2 && world.rCls[e.way] <= 6
+  && (world.rFlags[e.way] & 12) === 0 && world.rLayer[e.way] === 0
+  && Math.abs(net.y[world.rStart[e.way] + e.k] - demAt(world, J.x, J.z)) < 2.4;
+let surfaceCrossings = 0;
+for (const J of net.junctions.values()) {
+  const streets = J.ends.filter((e) => isAtGradeStreetArm(J, e));
+  const crosses = streets.some((a, i) => streets.slice(i + 1).some((b) =>
+    Math.abs(a.dx * b.dz - a.dz * b.dx) >= 0.65));
+  if (!crosses) continue;
+  surfaceCrossings++;
+  assert.equal(J.isMerge, false, `at-grade surface crossing at ${J.x.toFixed(1)},${J.z.toFixed(1)} remains an intersection`);
+}
+assert.ok(surfaceCrossings > 500, 'citywide pass classifies at-grade surface crossings, not just one hotspot');
 for (const [x, z] of [[3882.8, -8020.9], [3894.8, -8013.9], [3562.9, -9812.8]]) {
   const q = net.qGrid.get((Math.floor(x / 24) + 1000) * 4096 + Math.floor(z / 24) + 1000);
   assert.ok(q?.length, `ground query grid covers ${x},${z}`);
@@ -191,6 +246,14 @@ function chunkAt(x, z) {
   if (!chunks.has(key)) chunks.set(key, finish(buildRoadChunk(net, cx, cz, true)));
   return chunks.get(key);
 }
+const feederChunk = chunkAt(feederFork.J.x, feederFork.J.z);
+let laneMarksInsideFork = 0;
+for (let v = 0; v < feederChunk.marks.n; v++) {
+  const p = v * 3;
+  if (Math.hypot(feederChunk.marks.pos[p] - feederFork.J.x,
+    feederChunk.marks.pos[p + 2] - feederFork.J.z) < 1.0) laneMarksInsideFork++;
+}
+assert.equal(laneMarksInsideFork, 0, 'lane stripes stop outside the shared merge/fork core instead of crossing unpredictably');
 function barriersAt(x, z, y) {
   let count = 0;
   const [cx, cz] = chunkCoord(x, z);
@@ -253,6 +316,50 @@ for (let i = 0; i < world.rN[opposite] - 1; i++) {
   separation = Math.min(separation, Math.hypot(wx - ax - t * dx, wz - az - t * dz));
 }
 assert.ok(net.half[west] + net.half[opposite] < separation, 'opposing West Side carriageways leave room for a median');
+for (const r of [6, 7, 72]) {
+  const s = world.rStart[r], end = s + world.rN[r] - 1;
+  assert.equal(landAt(world, world.rPts[s * 2], world.rPts[s * 2 + 1]), false,
+    `Brooklyn–Battery tunnel ${r} has no land portal at its first water endpoint`);
+  assert.equal(landAt(world, world.rPts[end * 2], world.rPts[end * 2 + 1]), false,
+    `Brooklyn–Battery tunnel ${r} has no land portal at its second water endpoint`);
+  assert.equal(net.tunnelDrivable[r], 0, `water-only Brooklyn–Battery bore ${r} stays unreachable`);
+}
+for (const r of [10914, 10918]) assert.equal(net.tunnelDrivable[r], 0,
+  `buried 79th Street Transverse segment ${r} without a vehicle portal stays unreachable`);
+
+// The Queens–Midtown tunnel mouth is separately digitized from its nearby 1st Avenue
+// surface carriageways. Confirm the real-world, width-snapped portals are reachable and
+// their first 80 m remain one continuous ramp rather than dropping to the buried bore.
+for (const r of [5361, 6144, 7007, 7010]) {
+  const s = world.rStart[r], n = world.rN[r], end = s + n - 1;
+  const portalAtStart = landAt(world, world.rPts[s * 2], world.rPts[s * 2 + 1]);
+  const portalPoint = portalAtStart ? s : landAt(world, world.rPts[end * 2], world.rPts[end * 2 + 1]) ? end : -1;
+  assert.notEqual(portalPoint, -1, `Queens–Midtown tunnel ${r} has a land-side portal`);
+  assert.equal(net.tunnelDrivable[r], 1, `Queens–Midtown tunnel ${r} connects to its nearby 1st Avenue approach`);
+  close(net.tunnelDepth[portalPoint], 0, `Queens–Midtown tunnel ${r} starts flush with its surface portal`);
+  const atOffset = (distance) => {
+    const target = (portalPoint === s ? 0 : net.arc[end]) + (portalPoint === s ? distance : -distance);
+    let seg = 0;
+    while (seg < n - 2 && net.arc[s + seg + 1] < target) seg++;
+    const span = net.arc[s + seg + 1] - net.arc[s + seg];
+    const t = span > 1e-6 ? Math.max(0, Math.min(1, (target - net.arc[s + seg]) / span)) : 0;
+    const x = world.rPts[(s + seg) * 2] * (1 - t) + world.rPts[(s + seg + 1) * 2] * t;
+    const z = world.rPts[(s + seg) * 2 + 1] * (1 - t) + world.rPts[(s + seg + 1) * 2 + 1] * t;
+    return { x, z };
+  };
+  const portal = atOffset(0);
+  const portalSurface = net.surface(portal.x, portal.z, net.y[portalPoint] + 0.022, 2.2, 2.2);
+  assert.equal(portalSurface.road, r, `Queens–Midtown tunnel ${r} can be entered directly from its land portal`);
+  let rampY = portalSurface.y;
+  for (let distance = 10; distance <= 80; distance += 10) {
+    const { x, z } = atOffset(distance);
+    const next = net.surface(x, z, rampY, 2.2, 2.2);
+    assert.equal(next.road, r, `Queens–Midtown tunnel ${r} stays selectable at ${distance} m into its ramp`);
+    assert.ok(Math.abs(next.y - rampY) < 1.3,
+      `Queens–Midtown tunnel ${r} has no sudden drop at ${distance} m into its ramp`);
+    rampY = next.y;
+  }
+}
 
 for (const name of ['FDR Drive', 'Queens–Midtown Tunnel']) {
   let deep = 0;
@@ -269,6 +376,131 @@ const tunnel = new RoadNet(fixture([{ pts: [0, 0, 30, 0, 60, 0], flags: 9, layer
 const tunnelOut = finish(buildRoadChunk(tunnel, ...chunkCoord(30, 0), true));
 assert.equal(tunnelOut.barriers.length, 0, 'bored tunnels do not add above-ground barrier colliders');
 for (let i = 1; i < tunnelOut.struct.pos.length; i += 3) assert.ok(tunnelOut.struct.pos[i] < demAt(tunnel.w, 30, 0), 'tunnel walls and ceiling stay below street level');
+
+const unconnectedTunnel = new RoadNet(fixture([
+  { pts: [20, 50, 80, 50, 140, 50], cls: 1, flags: 9, layer: -1 },
+]));
+assert.equal(unconnectedTunnel.tunnelDrivable[0], 0, 'a tunnel without a land-based at-grade portal is not driveable');
+assert.equal(unconnectedTunnel.surface(80, 50, 3.22).road, -1,
+  'a car at street height cannot snap down to an unconnected hidden tunnel');
+const unconnectedDepthPoint = unconnectedTunnel.w.rStart[0] + (unconnectedTunnel.w.rN[0] >> 1);
+const unconnectedDeckY = unconnectedTunnel.y[unconnectedDepthPoint] + 0.022;
+assert.equal(unconnectedTunnel.surface(80, 50, unconnectedDeckY).road, -1,
+  'an unconnected buried bore stays non-drivable even when queried at its underground height');
+
+const pedestrianOnlyTunnel = new RoadNet(fixture([
+  { pts: [20, 100, 80, 100], cls: 8, flags: 0, lanes: 0 },
+  { pts: [80, 100, 140, 100], cls: 1, flags: 9, layer: -1 },
+]));
+assert.equal(pedestrianOnlyTunnel.tunnelDrivable[1], 0,
+  'a sidewalk connection does not count as a vehicle tunnel portal');
+const nearbyPortal = new RoadNet(fixture([
+  { pts: [0, 250, 40, 250], cls: 3, flags: 1 },
+  { pts: [45, 250, 130, 250], cls: 1, flags: 9, layer: -1 },
+]));
+assert.equal(nearbyPortal.tunnelDrivable[1], 1,
+  'a land tunnel mouth within the joined vehicle-road width connects despite separately digitized centerlines');
+close(nearbyPortal.tunnelDepth[nearbyPortal.w.rStart[1]], 0,
+  'a snapped land portal starts its tunnel ramp at the land-based road surface');
+const distantPortal = new RoadNet(fixture([
+  { pts: [0, 300, 40, 300], cls: 3, flags: 1 },
+  { pts: [60, 300, 130, 300], cls: 1, flags: 9, layer: -1 },
+]));
+assert.equal(distantPortal.tunnelDrivable[1], 0, 'a nearby but physically disconnected street is not a tunnel portal');
+const waterPortalFixture = fixture([
+  { pts: [0, 350, 40, 350], cls: 3, flags: 1 },
+  { pts: [40, 350, 130, 350], cls: 1, flags: 9, layer: -1 },
+]);
+waterPortalFixture.mask.fill(0);
+assert.equal(new RoadNet(waterPortalFixture).tunnelDrivable[1], 0,
+  'an exact road connection over water is not a land-based portal');
+const bridgePortal = new RoadNet(fixture([
+  { pts: [0, 400, 40, 400], cls: 3, flags: 5, layer: 1 },
+  { pts: [40, 400, 130, 400], cls: 1, flags: 9, layer: -1 },
+]));
+assert.equal(bridgePortal.tunnelDrivable[1], 0, 'a bridge deck does not qualify as a ground-level tunnel portal');
+const gradeSeparatedTunnels = new RoadNet(fixture([
+  { pts: [0, 200, 40, 200], cls: 3, flags: 1 },
+  { pts: [40, 200, 100, 200], cls: 1, flags: 9, layer: -1 },
+  { pts: [100, 200, 160, 200], cls: 1, flags: 9, layer: -2 },
+]));
+assert.equal(gradeSeparatedTunnels.tunnelDrivable[1], 1, 'the portal-connected tunnel layer stays driveable');
+assert.equal(gradeSeparatedTunnels.tunnelDrivable[2], 0,
+  'a crossing tunnel on another layer is not mistaken for a portal-connected continuation');
+
+const portalTunnel = new RoadNet(fixture([
+  { pts: [0, 150, 40, 150], cls: 3, flags: 1 },
+  { pts: [40, 150, 220, 150], cls: 1, flags: 9, layer: -1 },
+  { pts: [220, 150, 260, 150], cls: 3, flags: 1 },
+]));
+assert.equal(portalTunnel.tunnelDrivable[1], 1, 'a tunnel connected to surface roads at both ends is driveable');
+const portalStart = portalTunnel.w.rStart[1], portalN = portalTunnel.w.rN[1];
+close(portalTunnel.tunnelDepth[portalStart], 0, 'tunnel begins flush at a visible street-level portal');
+close(portalTunnel.tunnelDepth[portalStart + portalN - 1], 0, 'tunnel ends flush at its second visible street-level portal');
+assert.ok(portalTunnel.tunnelDepth[portalStart + (portalN >> 1)] > 5.5,
+  'connected tunnel ways deepen smoothly into a covered bore between portals');
+let rampY = portalTunnel.surface(40, 150, 3.22).y;
+for (let x = 44; x <= 220; x += 4) {
+  const next = portalTunnel.surface(x, 150, rampY);
+  assert.ok(next.road >= 0, `visible tunnel ramp remains connected at x=${x}`);
+  assert.ok(Math.abs(next.y - rampY) < 1.15, `portal grade has no hidden vertical step at x=${x}`);
+  rampY = next.y;
+}
+assert.equal(portalTunnel.surface(130, 150, 3.22).road, -1,
+  'a surface-height query cannot drop onto the deep middle of an accessible tunnel');
+const deepTunnelSurface = portalTunnel.surface(130, 150, -3.18);
+assert.equal(deepTunnelSurface.road, 1, 'the bore is still driveable from within the tunnel');
+const boreCeiling = portalTunnel.tunnelCeilingAt(deepTunnelSurface.road, deepTunnelSurface.seg,
+  deepTunnelSurface.t, 130, 150);
+assert.ok(boreCeiling !== null && boreCeiling > deepTunnelSurface.y + 3.5,
+  'deep tunnel surface reports its physical bore ceiling');
+const rampSurface = portalTunnel.surface(80, 150, 0.1);
+assert.equal(portalTunnel.tunnelCeilingAt(rampSurface.road, rampSurface.seg, rampSurface.t, 80, 150), null,
+  'open portal ramps do not receive a premature tunnel roof');
+const portalChunk = finish(buildRoadChunk(portalTunnel, ...chunkCoord(130, 150), true));
+const portalChunkOrigin = (x, z) => {
+  const [cx, cz] = chunkCoord(x, z);
+  return [WX0 + cx * 512, -14336 + cz * 512];
+};
+const maskAt = (x, z) => {
+  const [x0, z0] = portalChunkOrigin(x, z);
+  const u = Math.floor((x - x0) / 512 * portalChunk.maskRes);
+  const v = Math.floor((z - z0) / 512 * portalChunk.maskRes);
+  return portalChunk.mask[v * portalChunk.maskRes + u];
+};
+assert.equal(maskAt(80, 150), 255, 'the descending portal road is visibly cut out of the terrain');
+assert.equal(maskAt(130, 150), 0, 'terrain stays intact over the deep covered bore');
+
+// The chase camera must remain behind the car inside a bore instead of being pushed above
+// terrain or snapped to the top of a building footprint.
+function cameraProbe(surfaceType, carY) {
+  const camera = new THREE.PerspectiveCamera(62, 1, 0.1, 1000);
+  let insideCalls = 0, roofCalls = 0;
+  const probe = {
+    debugCamera: false, forwardSpeed: 0, wingCameraHighlightTimer: 0, wingProgress: 0,
+    mode: 'DRIVING', isSinking: false, isGrounded: true, currentSurfaceType: surfaceType,
+    explosionTimer: 0, heading: 0, pitch: 0,
+    position: new THREE.Vector3(0, carY, 0), camPosition: new THREE.Vector3(),
+    camLookTarget: new THREE.Vector3(), camRoll: 0, cameraShake: 0, camera,
+    world: {
+      groundAt: () => ({ height: 0, type: 'ROAD', ceilingY: null }),
+      inside: () => { insideCalls++; return true; },
+      roofAt: () => { roofCalls++; return 40; },
+    },
+    evaluateSurfaceBeneath(x, y, z) {
+      return PhysicsEngine.prototype.evaluateSurfaceBeneath.call(this, x, y, z);
+    },
+  };
+  PhysicsEngine.prototype.updateCamera.call(probe, 0.016, true);
+  return { probe, insideCalls, roofCalls };
+}
+const surfaceCamera = cameraProbe('ROAD', 4);
+assert.ok(surfaceCamera.probe.camera.position.y > 40, 'surface camera retains its building-roof collision framing');
+const tunnelCamera = cameraProbe('TUNNEL', -6.2);
+assert.ok(tunnelCamera.probe.camera.position.y < 0, 'underground chase camera is not clamped above the surface');
+assert.ok(tunnelCamera.probe.camera.position.z > tunnelCamera.probe.position.z, 'underground camera remains behind the car');
+assert.equal(tunnelCamera.insideCalls, 0, 'underground camera bypasses building-volume roof snapping');
+assert.equal(tunnelCamera.roofCalls, 0, 'underground camera does not jump to a building roof');
 
 assert.equal(world.rCls[6516], 10, 'redundant bicycle service loop is not rendered as a sideways car road');
 assert.equal([986, 1026].filter(r => net.isDrawn(r)).length, 1, 'one outbound Williamsburg deck, not overlapping copies');

@@ -38,7 +38,7 @@
 - [ ] Height-fit follow-up (2026-12): replaced the single-reference switch with continuous per-way segment votes, a smooth +5.5 to +12 m upper fit, and explicit positive-layer exclusion. Near-mesh vs point-query deltas are now 0.170 m at West 155th `(3882.8,-8020.9)`, 0.191 m at the adjacent stacked-deck transition `(3894.8,-8013.9)`, and 0.939 m at Riverside Drive `(3562.9,-9812.8)`. The refreshed full-network audit reports crease p99 1.762 m / max 6.159 m, with 1,207 visible-band steps over 0.5 m and 24 over 2 m. Controlled WebGL views show the West 155th car on the owning sidewalk slab and Riverside’s grade-separated roadway, with no unambiguous visible sidewalk defect; residuals remain around steep/stacked decks, so keep this under review rather than calling it fully resolved.
 
 ### Known shortcuts / follow-ups
-- Tunnel ceilings are not modeled in physics (`ceilingY` always null).
+- [x] Tunnel bores require a connected land-based vehicle portal; portal ramps are continuous across tunnel-way splits, deep bores report a physical ceiling, and the chase camera stays in the bore.
 - Piers are visual; driving off a pier edge counts as water.
 - Old procedural-city phases below are superseded by the real-data port.
 

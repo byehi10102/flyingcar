@@ -257,7 +257,7 @@ export function App() {
             (physics as unknown as { forwardSpeed: number }).forwardSpeed = 0;
             physics.velocity.set(0, 0, 0);
             physics.heading = heading;
-            physics.position.set(x, cityWorld.groundAt(x, z, 800).height, z);
+            physics.position.set(x, cityWorld.groundAt(x, z, 800, 2.2, Infinity).height, z);
           },
           cam: (x: number, y: number, z: number, lx: number, ly: number, lz: number) => {
             physics.debugCamera = true;
@@ -267,7 +267,7 @@ export function App() {
           follow: () => {
             physics.debugCamera = false;
           },
-          g: (x: number, z: number) => cityWorld.groundAt(x, z, 800).height,
+          g: (x: number, z: number) => cityWorld.groundAt(x, z, 800, 2.2, Infinity).height,
           THREE,
           renderer,
           scene,

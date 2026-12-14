@@ -9,6 +9,7 @@ import { hoodAt } from '../manhattan/world/hoods';
 export interface GroundInfo {
   height: number;
   type: TelemetryData['surfaceType'];
+  ceilingY: number | null;
 }
 
 export interface MinimapData {
@@ -81,17 +82,21 @@ export class ManhattanCity {
   }
 
   /** Drivable surface: real road deck (bridges included), terrain, or water. */
-  public groundAt(x: number, z: number, y: number): GroundInfo {
-    const s = this.inner.net.surface(x, z, y, 2.2);
+  public groundAt(x: number, z: number, y: number, above = 2.2, below = above): GroundInfo {
+    const s = this.inner.net.surface(x, z, y, above, below);
     if (s.road >= 0) {
       const layer = this.w.rLayer[s.road];
       const cls = this.w.rCls[s.road];
+      const tunnel = (this.w.rFlags[s.road] & 8) !== 0 && (layer < 0 || cls <= 1);
       const type: TelemetryData['surfaceType'] =
-        layer > 0 ? 'BRIDGE' : layer < 0 ? 'TUNNEL' : cls <= 2 ? 'HIGHWAY' : 'ROAD';
-      return { height: s.y, type };
+        layer > 0 ? 'BRIDGE' : tunnel || layer < 0 ? 'TUNNEL' : cls <= 2 ? 'HIGHWAY' : 'ROAD';
+      const ceilingY = tunnel
+        ? this.inner.net.tunnelCeilingAt(s.road, s.seg, s.t, x, z)
+        : null;
+      return { height: s.y, type, ceilingY };
     }
-    if (this.isWaterAt(x, z)) return { height: this.waterY, type: 'WATER' };
-    return { height: s.y, type: 'ROAD' };
+    if (this.isWaterAt(x, z)) return { height: this.waterY, type: 'WATER', ceilingY: null };
+    return { height: s.y, type: 'ROAD', ceilingY: null };
   }
 
   public roofAt(x: number, z: number, ceilingY: number): number {
@@ -163,7 +168,7 @@ export class ManhattanCity {
       }
     }
     const spawn = best ?? { x: tx, z: tz, heading: 0 };
-    const y = this.groundAt(spawn.x, spawn.z, 800).height;
+    const y = this.groundAt(spawn.x, spawn.z, 800, 2.2, Infinity).height;
     return { ...spawn, y };
   }
 

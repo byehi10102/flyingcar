@@ -305,7 +305,7 @@ export class PhysicsEngine {
     const ground = this.world.groundAt(x, z, y);
     let bestHeight = ground.height;
     let bestType = ground.type;
-    const ceilingY: number | null = null;
+    const ceilingY = ground.ceilingY;
 
     // Building rooftops are landable from the real footprint collision data.
     const roof = this.world.roofAt(x, z, y + 2.2);
@@ -1922,6 +1922,7 @@ export class PhysicsEngine {
     if (this.debugCamera) return;
     const speedMph = Math.abs(this.forwardSpeed) * MPS_TO_MPH;
     const speedRatio = Math.min(1, speedMph / 180);
+    const inTunnel = this.isGrounded && this.currentSurfaceType === 'TUNNEL' && !this.isSinking;
 
     const transformPullback = this.wingCameraHighlightTimer > 0 ? 1.85 : 0;
     const wingDeployedOffset = this.wingProgress * 1.15;
@@ -1937,7 +1938,7 @@ export class PhysicsEngine {
     const camAngle = this.mode === 'EXPLODED' ? this.heading + this.explosionTimer * 0.35 : this.heading;
     const sinH = Math.sin(camAngle);
     const cosH = Math.cos(camAngle);
-    const pitchLift = this.mode === 'EXPLODED' || this.isSinking ? 0 : Math.sin(this.pitch) * followDist * 0.42;
+    const pitchLift = this.mode === 'EXPLODED' || this.isSinking || inTunnel ? 0 : Math.sin(this.pitch) * followDist * 0.42;
 
     const desiredCamPos = new THREE.Vector3(
       this.position.x + sinH * followDist,
@@ -1948,14 +1949,16 @@ export class PhysicsEngine {
     if (this.isSinking) {
       // Follow the car below the surface so the underwater sink and seabed remain visible.
       desiredCamPos.y = this.position.y + 2.55;
-    } else {
+    } else if (!inTunnel) {
       const camSurf = this.evaluateSurfaceBeneath(desiredCamPos.x, desiredCamPos.y + 1.5, desiredCamPos.z);
       if (desiredCamPos.y < camSurf.height + 1.25) {
         desiredCamPos.y = camSurf.height + 1.25;
       }
     }
 
-    if (this.world.inside(desiredCamPos.x, desiredCamPos.z, desiredCamPos.y)) {
+    // Bore cameras are intentionally allowed below terrain and buildings; otherwise the
+    // roof/collision fallback snaps the chase camera back above the city surface.
+    if (!inTunnel && this.world.inside(desiredCamPos.x, desiredCamPos.z, desiredCamPos.y)) {
       const roof = this.world.roofAt(desiredCamPos.x, desiredCamPos.z, 1e5);
       if (roof > -1e8) desiredCamPos.y = roof + 3;
     }

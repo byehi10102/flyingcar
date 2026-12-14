@@ -17,7 +17,7 @@ for (let r = 0; r < world.nR; r++) {
     }
   }
 }
-const report = { roads: 0, bridges: 0, segments: 0, elevatedSamples: 0, heightErrors: [], grades: [], kinks: [], disconnected: [], hairpins: [] };
+const report = { roads: 0, bridges: 0, segments: 0, elevatedSamples: 0, drivableTunnelSamples: 0, disabledTunnelSamples: 0, heightErrors: [], grades: [], kinks: [], disconnected: [], hairpins: [] };
 for (let r = 0; r < world.nR; r++) {
   if (!net.isDrawn(r) || world.rCls[r] > 7) continue;
   report.roads++;
@@ -54,6 +54,13 @@ for (let r = 0; r < world.nR; r++) {
       const y = net.deckAt(r, k - 1, t, x, z);
       const actual = net.surface(x, z, y, 0.15);
       report.elevatedSamples++;
+      const trueTunnel = (world.rFlags[r] & 8) !== 0 && (world.rLayer[r] < 0 || world.rCls[r] <= 1);
+      if (trueTunnel && !net.tunnelDrivable[r]) {
+        report.disabledTunnelSamples++;
+        if (actual.road === r) report.heightErrors.push(description(k, { t, expected: +y.toFixed(3), actual: +actual.y.toFixed(3), selectedRoad: actual.road, error: 'unconnected tunnel selected' }));
+        continue;
+      }
+      if (trueTunnel) report.drivableTunnelSamples++;
       if (actual.road < 0 || Math.abs(actual.y - y - 0.02) > 0.16) report.heightErrors.push(description(k, { t, expected: +y.toFixed(3), actual: +actual.y.toFixed(3), selectedRoad: actual.road }));
     }
   }
@@ -63,7 +70,9 @@ for (const field of ['heightErrors', 'grades', 'kinks', 'disconnected', 'hairpin
   summary[field] = { count: report[field].length, examples: report[field].slice(0, 12) };
 }
 console.log(JSON.stringify(summary, null, 2));
-assert.equal(report.heightErrors.length, 0, 'all elevated road samples match the driving surface');
+assert.equal(report.heightErrors.length, 0, 'all driveable elevated roads match the surface and unconnected bores never surface');
+assert.ok(report.drivableTunnelSamples > 0, 'connected tunnel bores remain driveable from their visible portals');
+assert.ok(report.disabledTunnelSamples > 0, 'buried tunnel stubs without a vehicle portal are excluded from driving');
 assert.equal(report.grades.length, 0, 'all bridge segments stay below 10.1% grade');
 assert.equal(report.kinks.length, 0, 'all interior bridge samples have continuous slopes');
 assert.equal(report.hairpins.length, 0, 'isolated sharp service-road turns are rounded, not extruded sideways');

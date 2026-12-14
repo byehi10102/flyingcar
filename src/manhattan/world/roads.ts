@@ -13,6 +13,11 @@ const MASK_SIDEWALK_PAD = 0.78;
 const SIDEWALK_SURFACE_LIFT = 0.03;
 const isRealTunnel = (w: WorldData, r: number): boolean =>
   (w.rFlags[r] & 8) !== 0 && (w.rLayer[r] < 0 || w.rCls[r] <= 1);
+const TUNNEL_DEPTH = 6.2;
+const TUNNEL_RAMP_LENGTH = 80;
+const TUNNEL_PORTAL_CELL = 32;
+const TUNNEL_PORTAL_SEARCH_RADIUS = 32;
+const TUNNEL_PORTAL_PAD = 1.25;
 
 export interface JEnd { way: number; k: number; dir: number; dx: number; dz: number; half: number; ang: number; trimPos: number; trimNeg: number }
 export interface JFillet { poly: number[]; arc: number[]; cx: number; cz: number; r: number; noFurn: boolean }
@@ -347,7 +352,8 @@ export class RoadNet {
   segsByChunk = new Map<number, number[]>(); // packed way*65536+i
   qGrid = new Map<number, number[]>();
   carved: Uint8Array;    // 1 if way is carved into terrain (at-grade vehicle road or tunnel)
-  tunnelDepth: Float32Array; // per point
+  tunnelDepth: Float32Array; // per point, ramped from a connected, visible portal
+  tunnelDrivable: Uint8Array; // tunnel component has at least one at-grade vehicle entrance
   lidWays: Uint8Array;
   pointHalf: Float32Array;
   pointLanes: Float32Array;
@@ -362,7 +368,8 @@ export class RoadNet {
     this.width = new Float32Array(nR); this.half = new Float32Array(nR);
     this.y = new Float32Array(w.rPts.length / 2); this.arc = new Float32Array(w.rPts.length / 2);
     this.bridgeBig = new Int8Array(nR).fill(-1);
-    this.carved = new Uint8Array(nR); this.tunnelDepth = new Float32Array(w.rPts.length / 2); this.lidWays = new Uint8Array(nR);
+    this.carved = new Uint8Array(nR); this.tunnelDepth = new Float32Array(w.rPts.length / 2);
+    this.tunnelDrivable = new Uint8Array(nR); this.lidWays = new Uint8Array(nR);
     this.pointHalf = new Float32Array(this.y.length); this.pointLanes = new Float32Array(this.y.length);
     this.pointTravel = new Float32Array(this.y.length); this.grade = new Float32Array(this.y.length);
     this.markArc = new Float32Array(this.y.length);
@@ -398,6 +405,99 @@ export class RoadNet {
       if (!bridge && cls <= 7) this.carved[r] = 1;
       if (cls >= 8 && !bridge) this.carved[r] = 0;
     }
+    // A shared vertex or physically joined road ribbons on land qualify as a tunnel portal.
+    // The small width-aware snap handles separately digitized tunnel mouths while rejecting
+    // distant streets, footpaths, bridge decks and other tunnels.
+    const surfaceNodes = new Set<number>();
+    const surfacePortalGrid = new Map<number, number[]>();
+    const portalCellKey = (x: number, z: number) =>
+      (Math.floor(x / TUNNEL_PORTAL_CELL) + 1000) * 4096 + Math.floor(z / TUNNEL_PORTAL_CELL) + 1000;
+    for (let r = 0; r < nR; r++) {
+      if (w.rCls[r] > 7 || (w.rFlags[r] & 12) || w.rLayer[r] !== 0) continue;
+      const s = w.rStart[r], n = w.rN[r];
+      for (let k = 0; k < n; k++) surfaceNodes.add(nkey(pts[(s + k) * 2], pts[(s + k) * 2 + 1]));
+      for (let k = 0; k + 1 < n; k++) {
+        const ax = pts[(s + k) * 2], az = pts[(s + k) * 2 + 1];
+        const bx = pts[(s + k + 1) * 2], bz = pts[(s + k + 1) * 2 + 1];
+        const gx0 = Math.floor((Math.min(ax, bx) - TUNNEL_PORTAL_SEARCH_RADIUS) / TUNNEL_PORTAL_CELL);
+        const gx1 = Math.floor((Math.max(ax, bx) + TUNNEL_PORTAL_SEARCH_RADIUS) / TUNNEL_PORTAL_CELL);
+        const gz0 = Math.floor((Math.min(az, bz) - TUNNEL_PORTAL_SEARCH_RADIUS) / TUNNEL_PORTAL_CELL);
+        const gz1 = Math.floor((Math.max(az, bz) + TUNNEL_PORTAL_SEARCH_RADIUS) / TUNNEL_PORTAL_CELL);
+        const packed = r * 65536 + k;
+        for (let gx = gx0; gx <= gx1; gx++) for (let gz = gz0; gz <= gz1; gz++) {
+          const key = (gx + 1000) * 4096 + gz + 1000;
+          let edges = surfacePortalGrid.get(key);
+          if (!edges) surfacePortalGrid.set(key, (edges = []));
+          edges.push(packed);
+        }
+      }
+    }
+    const hasLandVehiclePortal = (r: number, x: number, z: number): boolean => {
+      if (!landAt(w, x, z)) return false;
+      if (surfaceNodes.has(nkey(x, z))) return true;
+      const candidates = surfacePortalGrid.get(portalCellKey(x, z));
+      if (!candidates) return false;
+      const tunnelHalf = this.half[r];
+      for (const packed of candidates) {
+        const road = Math.floor(packed / 65536), seg = packed % 65536;
+        const s = w.rStart[road] + seg;
+        const ax = pts[s * 2], az = pts[s * 2 + 1];
+        const dx = pts[(s + 1) * 2] - ax, dz = pts[(s + 1) * 2 + 1] - az;
+        const L2 = dx * dx + dz * dz || 1;
+        const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / L2));
+        const px = ax + t * dx, pz = az + t * dz;
+        const maxGap = tunnelHalf + this.half[road] + TUNNEL_PORTAL_PAD;
+        if ((x - px) ** 2 + (z - pz) ** 2 > maxGap * maxGap || !landAt(w, px, pz)) continue;
+        return true;
+      }
+      return false;
+    };
+    const tunnelNodeKey = (x: number, z: number, layer: number) => `${nkey(x, z)}:${layer}`;
+    const tunnelGraph = new Map<string, { node: string; length: number }[]>();
+    const tunnelEndpoints: ({ start: string; end: string; total: number } | null)[] = new Array(nR).fill(null);
+    const tunnelPortals = new Set<string>();
+    const addTunnelEdge = (from: string, to: string, length: number) => {
+      let edges = tunnelGraph.get(from);
+      if (!edges) tunnelGraph.set(from, (edges = []));
+      edges.push({ node: to, length });
+    };
+    for (let r = 0; r < nR; r++) {
+      if (!isRealTunnel(w, r) || w.rCls[r] > 7 || w.rN[r] < 2) continue;
+      const s = w.rStart[r], n = w.rN[r], total = this.arc[s + n - 1];
+      if (total < 0.1) continue;
+      const sx = pts[s * 2], sz = pts[s * 2 + 1], ex = pts[(s + n - 1) * 2], ez = pts[(s + n - 1) * 2 + 1];
+      const layer = w.rLayer[r];
+      const start = tunnelNodeKey(sx, sz, layer);
+      const end = tunnelNodeKey(ex, ez, layer);
+      tunnelEndpoints[r] = { start, end, total };
+      addTunnelEdge(start, end, total);
+      addTunnelEdge(end, start, total);
+      if (hasLandVehiclePortal(r, sx, sz)) tunnelPortals.add(start);
+      if (hasLandVehiclePortal(r, ex, ez)) tunnelPortals.add(end);
+    }
+    // Multi-source Dijkstra propagates distance from each real portal through connected
+    // tunnel ways on the same OSM layer. That keeps split ways at one depth without joining
+    // crossings between separate underpasses.
+    const tunnelDistance = new Map<string, number>();
+    const settledTunnelNodes = new Set<string>();
+    for (const node of tunnelPortals) tunnelDistance.set(node, 0);
+    while (true) {
+      let node: string | undefined, distance = Infinity;
+      for (const [candidate, d] of tunnelDistance) {
+        if (!settledTunnelNodes.has(candidate) && d < distance) { node = candidate; distance = d; }
+      }
+      if (node === undefined) break;
+      settledTunnelNodes.add(node);
+      for (const edge of tunnelGraph.get(node) || []) {
+        const next = distance + edge.length;
+        if (next < (tunnelDistance.get(edge.node) ?? Infinity)) tunnelDistance.set(edge.node, next);
+      }
+    }
+    for (let r = 0; r < nR; r++) {
+      const ends = tunnelEndpoints[r];
+      if (ends && (tunnelDistance.has(ends.start) || tunnelDistance.has(ends.end))) this.tunnelDrivable[r] = 1;
+    }
+
     const distToGrade = new Map<number, number>();
     const queue: number[] = [];
     bridgeAdj.forEach((_edges, nk) => {
@@ -420,7 +520,9 @@ export class RoadNet {
       const bigIdx = bridge ? BIG.findIndex((b) => b.re.test(nm) && (b.zMax === undefined || midZ < b.zMax)) : -1;
       this.bridgeBig[r] = bigIdx;
       const total = this.arc[s + n - 1];
-      const e0 = present.get(nkey(pts[s * 2], pts[s * 2 + 1])) || 0, e1 = present.get(nkey(pts[(s + n - 1) * 2], pts[(s + n - 1) * 2 + 1])) || 0;
+      const tunnelEnds = tunnelEndpoints[r];
+      const portalDistanceStart = tunnelEnds ? tunnelDistance.get(tunnelEnds.start) ?? Infinity : Infinity;
+      const portalDistanceEnd = tunnelEnds ? tunnelDistance.get(tunnelEnds.end) ?? Infinity : Infinity;
       for (let k = 0; k < n; k++) {
         const x = pts[(s + k) * 2], z = pts[(s + k) * 2 + 1];
         const H = demAt(w, x, z);
@@ -446,13 +548,13 @@ export class RoadNet {
           this.y[s + k] = H + lift * f;
           if (sd > 0 && cls >= 8) this.y[s + k] = Math.max(this.y[s + k], 1.8);
         } else if (tunnel && cls <= 7) {
-          const depth = 6.2;
-          let f = 1;
-          const rl = 55;
-          if (e0 & 1) f = Math.min(f, smooth(0, rl, this.arc[s + k]));
-          if (e1 & 1) f = Math.min(f, smooth(0, rl, total - this.arc[s + k]));
-          this.tunnelDepth[s + k] = depth * f;
-          this.y[s + k] = H - depth * f;
+          const fromStart = portalDistanceStart + this.arc[s + k];
+          const fromEnd = portalDistanceEnd + total - this.arc[s + k];
+          const distanceFromPortal = Math.min(fromStart, fromEnd);
+          const f = Number.isFinite(distanceFromPortal) ? smooth(0, TUNNEL_RAMP_LENGTH, distanceFromPortal) : 1;
+          const depth = TUNNEL_DEPTH * f;
+          this.tunnelDepth[s + k] = depth;
+          this.y[s + k] = H - depth;
         } else this.y[s + k] = H;
       }
       if (tunnel && cls <= 7) { this.carved[r] = 1; this.lidWays[r] = 1; }
@@ -906,11 +1008,23 @@ export class RoadNet {
       if (ends.length < 3) return;
       ends.sort((a, b) => a.ang - b.ang);
       const m = ends.length;
-      let maxCrossSin = 0;
-      for (let i = 0; i < m; i++) for (let j = i + 1; j < m; j++) {
-        maxCrossSin = Math.max(maxCrossSin, Math.abs(ends[i].dx * ends[j].dz - ends[i].dz * ends[j].dx));
+      // A freeway/link way can be one arm of a normal city-street crossing. Classifying
+      // every junction with any cls 0/1 arm as a merge suppresses its crosswalks, signals,
+      // and lane-marking breaks. Use only class 2–6 arms that meet at ground level; elevated
+      // or tunnel arms must not turn an interchange into an at-grade intersection.
+      const nodeGroundY = demAt(w, x, z);
+      const streetEnds = ends.filter((e) => {
+        const cls = w.rCls[e.way], flags = w.rFlags[e.way], layer = w.rLayer[e.way];
+        const endY = this.y[w.rStart[e.way] + e.k];
+        return cls >= 2 && cls <= 6 && (flags & 12) === 0 && layer === 0
+          && Math.abs(endY - nodeGroundY) < 2.4;
+      });
+      let streetCrossSin = 0;
+      for (let i = 0; i < streetEnds.length; i++) for (let j = i + 1; j < streetEnds.length; j++) {
+        streetCrossSin = Math.max(streetCrossSin,
+          Math.abs(streetEnds[i].dx * streetEnds[j].dz - streetEnds[i].dz * streetEnds[j].dx));
       }
-      const isMerge = maxCrossSin < 0.65 || minCls <= 1;
+      const isMerge = streetEnds.length < 2 || streetCrossSin < 0.65;
       const fillets: Junction['fillets'] = [];
       let cross = 0;
       for (let i = 0; i < m; i++) {
@@ -986,15 +1100,17 @@ export class RoadNet {
   }
 
   /** Surface query for vehicles: returns road/terrain surface height at (x,z) given the vehicle's current y. */
-  surface(x: number, z: number, py: number, above = 2.2): { y: number; road: number; seg: number } {
+  surface(x: number, z: number, py: number, above = 2.2, below = 2.2): { y: number; road: number; seg: number; t: number } {
     const w = this.w, pts = w.rPts;
     const q = this.qGrid.get((Math.floor(x / 24) + 1000) * 4096 + (Math.floor(z / 24) + 1000));
-    let best = -1e9, bestRoad = -1, bestSeg = -1;
+    let best = -1e9, bestRoad = -1, bestSeg = -1, bestT = 0;
     let bestDistance = Infinity;
     if (q) {
       for (const p of q) {
         const r = Math.floor(p / 65536), i = p % 65536;
         if (w.rCls[r] > 7 && !(w.rFlags[r] & 4)) continue;
+        const tunnel = isRealTunnel(w, r);
+        if (tunnel && !this.tunnelDrivable[r]) continue;
         const s = w.rStart[r];
         const ax = pts[(s + i) * 2], az = pts[(s + i) * 2 + 1], bx = pts[(s + i + 1) * 2], bz = pts[(s + i + 1) * 2 + 1];
         const dx = bx - ax, dz = bz - az, L2 = dx * dx + dz * dz || 1;
@@ -1003,8 +1119,9 @@ export class RoadNet {
         if (d > this.halfAt(r, i, t) + 0.08) continue;
         const y = this.deckAt(r, i, t, x, z) + 0.022;
         const distance = Math.abs(y - py);
-        if (y <= py + above && (distance < bestDistance - 0.001 || Math.abs(distance - bestDistance) <= 0.001 && y > best)) {
-          best = y; bestRoad = r; bestSeg = i; bestDistance = distance;
+        if (y <= py + above && (!tunnel || y >= py - below)
+          && (distance < bestDistance - 0.001 || Math.abs(distance - bestDistance) <= 0.001 && y > best)) {
+          best = y; bestRoad = r; bestSeg = i; bestT = t; bestDistance = distance;
         }
       }
     }
@@ -1020,14 +1137,25 @@ export class RoadNet {
             best = y;
             bestRoad = J.ends[0]?.way ?? 0;
             bestSeg = 0;
+            bestT = 0;
           }
         }
       }
     }
-    if (best > -1e8) return { y: best, road: bestRoad, seg: bestSeg };
+    if (best > -1e8) return { y: best, road: bestRoad, seg: bestSeg, t: bestT };
     // Off-road: match the rendered sidewalk/terrain plane (groundRoadY + SIDEWALK), not raw DEM,
     // so the car rides flush on sidewalks instead of stepping onto the block-interior height.
-    return { y: landAt(w, x, z) ? this.groundRoadY(x, z) + SIDEWALK : -0.4, road: -1, seg: -1 };
+    return { y: landAt(w, x, z) ? this.groundRoadY(x, z) + SIDEWALK : -0.4, road: -1, seg: -1, t: -1 };
+  }
+
+  /** Ceiling of a deep, drivable tunnel bore; open portal ramps intentionally have no roof. */
+  tunnelCeilingAt(r: number, i: number, t: number, x: number, z: number): number | null {
+    if (r < 0 || !this.tunnelDrivable[r] || !isRealTunnel(this.w, r)) return null;
+    const s = this.w.rStart[r] + i;
+    const depth = this.tunnelDepth[s] + (this.tunnelDepth[s + 1] - this.tunnelDepth[s]) * t;
+    if (depth < 4.2) return null;
+    const deck = this.deckAt(r, i, t, x, z);
+    return Math.min(deck + 4.2, this.groundRoadY(x, z) - 0.45);
   }
 
   nearestRoadName(x: number, z: number): string {
@@ -1083,6 +1211,45 @@ export function maskTri(mask: Uint8Array, x0: number, z0: number, ax: number, az
     const e2 = ((A0 - px) * (B1 - pz) - (B0 - px) * (A1 - pz)) * sgn;
     if (e2 >= tol2) mask[j * MASK_RES + i] = 255;
   }
+}
+
+/** Rounded-road junctions keep a circular patch; same-direction ramp forks use a compact
+ * convex hull around their arm cross-sections so the pavement reads as one tapered split. */
+function junctionPatchOutline(J: Junction): number[] {
+  if (!J.isMerge) {
+    const N = 20, points: number[] = [];
+    for (let k = 0; k < N; k++) {
+      const a = (k / N) * Math.PI * 2;
+      points.push(J.x + Math.cos(a) * J.radius, J.z + Math.sin(a) * J.radius);
+    }
+    return points;
+  }
+  const reach = Math.max(1.5, J.radius * 0.85);
+  const raw: { x: number; z: number }[] = [];
+  for (const e of J.ends) {
+    const nx = -e.dz, nz = e.dx;
+    for (const side of [-1, 1]) raw.push({
+      x: J.x + e.dx * reach + nx * e.half * side,
+      z: J.z + e.dz * reach + nz * e.half * side,
+    });
+  }
+  raw.sort((a, b) => a.x - b.x || a.z - b.z);
+  const points = raw.filter((p, i) => i === 0 || Math.hypot(p.x - raw[i - 1].x, p.z - raw[i - 1].z) > 0.02);
+  if (points.length < 3) return junctionPatchOutline({ ...J, isMerge: false });
+  const turn = (a: { x: number; z: number }, b: { x: number; z: number }, c: { x: number; z: number }) =>
+    (b.x - a.x) * (c.z - a.z) - (b.z - a.z) * (c.x - a.x);
+  const lower: typeof points = [], upper: typeof points = [];
+  for (const p of points) {
+    while (lower.length >= 2 && turn(lower[lower.length - 2], lower[lower.length - 1], p) <= 1e-5) lower.pop();
+    lower.push(p);
+  }
+  for (let i = points.length - 1; i >= 0; i--) {
+    const p = points[i];
+    while (upper.length >= 2 && turn(upper[upper.length - 2], upper[upper.length - 1], p) <= 1e-5) upper.pop();
+    upper.push(p);
+  }
+  const hull = [...lower.slice(0, -1), ...upper.slice(0, -1)];
+  return hull.length >= 3 ? hull.flatMap((p) => [p.x, p.z]) : junctionPatchOutline({ ...J, isMerge: false });
 }
 
 const ASPH: Record<number, number> = { 0: 0.075, 1: 0.09, 2: 0.08, 3: 0.105, 4: 0.115, 5: 0.12, 6: 0.125, 7: 0.14, 8: 0.32, 9: 0.28, 10: 0.07 };
@@ -1323,8 +1490,8 @@ export function* buildRoadChunk(net: RoadNet, cx: number, cz: number, near: bool
     let crossS = 0, crossE = 0, hasCrossS = false, hasCrossE = false;
     if (!bridge && cls <= 7) {
       const jS = net.junctions.get(nkey(ax, az)), jE = net.junctions.get(nkey(bx, bz));
-      if (jS) { const e = jS.ends.find((q) => q.way === r && q.k === i && q.dir === 1); if (e) { trimRS = e.trimPos; trimLS = e.trimNeg; crossS = Math.max(e.trimPos, e.trimNeg) + 0.8; hasCrossS = !jS.isMerge && cls >= 2; } }
-      if (jE) { const e = jE.ends.find((q) => q.way === r && q.k === i + 1 && q.dir === -1); if (e) { trimRE = e.trimNeg; trimLE = e.trimPos; crossE = Math.max(e.trimPos, e.trimNeg) + 0.8; hasCrossE = !jE.isMerge && cls >= 2; } }
+      if (jS) { const e = jS.ends.find((q) => q.way === r && q.k === i && q.dir === 1); if (e) { trimRS = e.trimPos; trimLS = e.trimNeg; crossS = Math.max(e.trimPos, e.trimNeg) + 0.8; hasCrossS = !jS.isMerge && cls >= 3 && cls <= 6; } }
+      if (jE) { const e = jE.ends.find((q) => q.way === r && q.k === i + 1 && q.dir === -1); if (e) { trimRE = e.trimNeg; trimLE = e.trimPos; crossE = Math.max(e.trimPos, e.trimNeg) + 0.8; hasCrossE = !jE.isMerge && cls >= 3 && cls <= 6; } }
     }
     const barrierH = bridge ? 0.85 : 0;
     // --- Precision 3D elevated sidewalk curbs / barriers along both edges
@@ -1587,7 +1754,7 @@ export function* buildRoadChunk(net: RoadNet, cx: number, cz: number, near: bool
     }
     // crosswalks, stop lines, tactile paving at junction mouths
     const mouth = (sPos: number, dirSign: number, nearNode: boolean) => {
-      if (!nearNode || tunnel || bridge || cls <= 2 || sPos + 5.2 >= L) return;
+      if (!nearNode || tunnel || bridge || cls <= 2 || cls > 6 || sPos + 5.2 >= L) return;
       // zebra bars across the road
       const sc = dirSign > 0 ? sPos + 1.2 : L - sPos - 1.2;
       const bars = Math.floor(roadW / 1.0);
@@ -1652,24 +1819,24 @@ export function* buildRoadChunk(net: RoadNet, cx: number, cz: number, near: bool
     const J = net.junctions.get(jk)!;
     const JB = near ? 0.008 : 0;
     const y = groundY(J.x, J.z) + FAR_DROP;
-    const col = ASPH[J.minCls] ?? 0.12;
+    const surfaceCls = J.isMerge ? J.minCls : J.ends.reduce((best, end) => {
+      const cls = w.rCls[end.way];
+      return cls >= 2 && cls <= 6 ? Math.min(best, cls) : best;
+    }, 10);
+    const col = ASPH[surfaceCls === 10 ? J.minCls : surfaceCls] ?? 0.12;
     if (near || J.radius > 6) {
-      const R = J.radius, N = 20;
-      const mR = Math.max(0.5, R);
+      const outline = junctionPatchOutline(J), count = outline.length / 2;
       const c0 = road.vert(J.x, y, J.z, 0, 1, 0, col, col, col * 1.03);
       const ring: number[] = [];
-      for (let k = 0; k < N; k++) {
-        const a = (k / N) * Math.PI * 2;
-        const px = J.x + Math.cos(a) * R, pz = J.z + Math.sin(a) * R;
-        const py = groundY(px, pz) + FAR_DROP;
-        ring.push(road.vert(px, py, pz, 0, 1, 0, col, col, col * 1.03));
+      for (let k = 0; k < count; k++) {
+        const px = outline[k * 2], pz = outline[k * 2 + 1];
+        ring.push(road.vert(px, groundY(px, pz) + FAR_DROP, pz, 0, 1, 0, col, col, col * 1.03));
       }
-      for (let k = 0; k < N; k++) {
-        road.tri(c0, ring[(k + 1) % N], ring[k]);
-        if (mask) {
-          const a0 = (k / N) * Math.PI * 2, a1 = ((k + 1) / N) * Math.PI * 2;
-          maskTri(mask, x0, z0, J.x, J.z, J.x + Math.cos(a0) * mR, J.z + Math.sin(a0) * mR, J.x + Math.cos(a1) * mR, J.z + Math.sin(a1) * mR);
-        }
+      for (let k = 0; k < count; k++) {
+        const next = (k + 1) % count;
+        road.tri(c0, ring[next], ring[k]);
+        if (mask) maskTri(mask, x0, z0, J.x, J.z,
+          outline[k * 2], outline[k * 2 + 1], outline[next * 2], outline[next * 2 + 1]);
       }
     }
     if (!near) continue;
@@ -1771,8 +1938,12 @@ export function* buildRoadChunk(net: RoadNet, cx: number, cz: number, near: bool
       for (const jk of net.junctionsByChunk.get(nk) || []) {
         const J = net.junctions.get(jk)!;
         if (J.x < lo - 20 || J.x > hi + 20 || J.z < loz - 20 || J.z > hiz + 20) continue;
-        const R = Math.max(0.5, J.radius), N = 20;
-        for (let k = 0; k < N; k++) { const a0 = (k / N) * Math.PI * 2, a1 = ((k + 1) / N) * Math.PI * 2; maskTri(mask, x0, z0, J.x, J.z, J.x + Math.cos(a0) * R, J.z + Math.sin(a0) * R, J.x + Math.cos(a1) * R, J.z + Math.sin(a1) * R); }
+        const outline = junctionPatchOutline(J), count = outline.length / 2;
+        for (let k = 0; k < count; k++) {
+          const next = (k + 1) % count;
+          maskTri(mask, x0, z0, J.x, J.z,
+            outline[k * 2], outline[k * 2 + 1], outline[next * 2], outline[next * 2 + 1]);
+        }
         for (const F of J.fillets) {
           const P = F.poly;
           for (let k = 1; k + 1 < P.length / 2; k++) maskTri(mask, x0, z0, P[0], P[1], P[k * 2], P[k * 2 + 1], P[k * 2 + 2], P[k * 2 + 3]);
