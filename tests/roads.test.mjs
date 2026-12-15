@@ -168,6 +168,22 @@ for (const { name, x, z } of [
 }
 assert.ok(offRoadMeshSamples > 0, 'off-road mesh/physics correspondence is exercised');
 
+// East 40th Street at Park Avenue has overlapping wide ribbons. The vehicle must
+// stay on the nearest street instead of switching to the crossing avenue because
+// its deck happens to be a few centimetres closer to the current chassis height.
+const east40AtPark = net.surface(588.25, 796.5, 22);
+assert.equal(world.names[world.rName[east40AtPark.road] - 1], 'East 40th Street', 'crossing surface stays on the nearest street');
+const east40Start = world.rStart[east40AtPark.road] + east40AtPark.seg;
+const east40Ax = world.rPts[east40Start * 2], east40Az = world.rPts[east40Start * 2 + 1];
+const east40Bx = world.rPts[(east40Start + 1) * 2], east40Bz = world.rPts[(east40Start + 1) * 2 + 1];
+const east40Dx = east40Bx - east40Ax, east40Dz = east40Bz - east40Az;
+const east40T = ((588.25 - east40Ax) * east40Dx + (796.5 - east40Az) * east40Dz) / (east40Dx ** 2 + east40Dz ** 2);
+close(east40AtPark.y, net.deckAt(east40AtPark.road, east40AtPark.seg, east40T, 588.25, 796.5) + 0.022, 'crossing surface height follows its selected street');
+for (const [x, z] of [[589, 797], [589.83, 797.38], [590.5, 798]]) {
+  const s = net.surface(x, z, 22);
+  assert.equal(world.names[world.rName[s.road] - 1], 'East 40th Street', `reported intersection stays on East 40th Street at ${x},${z}`);
+}
+
 const chunks = new Map();
 function chunkAt(x, z) {
   const [cx, cz] = chunkCoord(x, z), key = chunkKey(cx, cz);
@@ -189,7 +205,7 @@ function barriersAt(x, z, y) {
   }
   return count;
 }
-for (const [x, z] of [[1254, 1128], [1245, 1149], [1005, 1323], [1275, 1387], [1051, 2088], [1080, 2012], [893, 2396], [1065, 3062], [802, 4818]]) {
+for (const [x, z] of [[589, 797], [1254, 1128], [1245, 1149], [1005, 1323], [1275, 1387], [1051, 2088], [1080, 2012], [893, 2396], [1065, 3062], [802, 4818]]) {
   chunkAt(x, z);
   const s = net.surface(x, z, 800);
   assert.ok(s.road >= 0, `reported coordinate ${x},${z} remains drivable`);

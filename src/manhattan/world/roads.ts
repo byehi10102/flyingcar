@@ -976,8 +976,7 @@ export class RoadNet {
   surface(x: number, z: number, py: number, above = 2.2): { y: number; road: number; seg: number } {
     const w = this.w, pts = w.rPts;
     const q = this.qGrid.get((Math.floor(x / 24) + 1000) * 4096 + (Math.floor(z / 24) + 1000));
-    let best = -1e9, bestRoad = -1, bestSeg = -1;
-    let bestDistance = Infinity;
+    const candidates: { y: number; road: number; seg: number; lateral: number; vertical: number }[] = [];
     if (q) {
       for (const p of q) {
         const r = Math.floor(p / 65536), i = p % 65536;
@@ -990,12 +989,20 @@ export class RoadNet {
         if (d > this.halfAt(r, i, t) + 0.08) continue;
         const y = this.deckAt(r, i, t, x, z) + 0.022;
         const distance = Math.abs(y - py);
-        if (y <= py + above && (distance < bestDistance - 0.001 || Math.abs(distance - bestDistance) <= 0.001 && y > best)) {
-          best = y; bestRoad = r; bestSeg = i; bestDistance = distance;
-        }
+        if (y <= py + above) candidates.push({ y, road: r, seg: i, lateral: d, vertical: distance });
       }
     }
-    if (best <= -1e8) {
+    if (candidates.length) {
+      // At-grade intersections overlap several wide ribbons. Stay on the nearest
+      // centerline; only compare height when projected decks occupy the same lane.
+      const nearest = Math.min(...candidates.map((c) => c.lateral));
+      const lateral = candidates.filter((c) => c.lateral <= nearest + 0.75);
+      lateral.sort((a, b) => a.vertical - b.vertical || b.y - a.y);
+      const best = lateral[0];
+      return { y: best.y, road: best.road, seg: best.seg };
+    }
+    {
+      let best = -1e9, bestRoad = -1, bestSeg = -1;
       const [cx, cz] = chunkCoord(x, z);
       const jl = this.junctionsByChunk.get(chunkKey(cx, cz));
       if (jl) {
@@ -1010,8 +1017,8 @@ export class RoadNet {
           }
         }
       }
+      if (best > -1e8) return { y: best, road: bestRoad, seg: bestSeg };
     }
-    if (best > -1e8) return { y: best, road: bestRoad, seg: bestSeg };
     // Off-road: match the rendered sidewalk/terrain plane (groundRoadY + SIDEWALK), not raw DEM,
     // so the car rides flush on sidewalks instead of stepping onto the block-interior height.
     return { y: landAt(w, x, z) ? this.terrainMeshY(x, z) : -0.4, road: -1, seg: -1 };
