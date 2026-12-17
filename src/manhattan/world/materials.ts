@@ -358,6 +358,11 @@ export function makeWaterMaterial(opts: { ocean?: boolean } = {}): THREE.ShaderM
         vec3 sky = mix(uHorizon, uSky, pow(clamp(R.y,0.0,1.0), 0.45));
         vec3 deep = mix(vec3(0.008,0.045,0.075), vec3(0.02,0.09,0.12), w0.x*0.5 + w0.y*0.15) * (0.4 + 0.6*(1.0-uNight*0.85));
         vec3 shallow = vec3(0.04,0.16,0.18) * (0.5 + 0.5*(1.0-uNight*0.7));
+        if (uWaveAmp > 0.05) {
+          deep *= vec3(0.55, 0.48, 0.50);
+          shallow *= vec3(0.35, 0.32, 0.38);
+          sky *= 0.78;
+        }
         float shore = smoothstep(0.0, 120.0, dist);
         vec3 waterCol = mix(shallow, deep, clamp(shore*0.7 + 0.2, 0.0, 1.0));
         float sp = pow(max(dot(R, normalize(uSunDir)), 0.0), 900.0) * 8.0;

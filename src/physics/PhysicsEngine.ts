@@ -248,6 +248,8 @@ export class PhysicsEngine {
     this.damage = this.createCleanDamage();
     this.car.setExplodedState(false);
     this.car.applyDamageVisuals(this.damage);
+    this.car.crumple.reset();
+    this.car.updateCrumple(0);
     this.car.updateWingAnimation(0, 0, 0, 0, false, this.damage);
 
     // Align cleanly to exact 4-wheel slope at spawn
@@ -513,6 +515,7 @@ export class PhysicsEngine {
     this.updateDebrisAndParticles(dt);
 
     // 6. Sync 3D Supercar Transform & Chase Camera
+    this.car.updateCrumple(dt);
     this.syncCarTransform();
     this.updateCamera(dt, false);
 
@@ -1028,8 +1031,9 @@ export class PhysicsEngine {
     }
 
     this.forwardSpeed *= -0.25;
-    this.velocity.x = nx * 4.5;
-    this.velocity.z = nz * 4.5;
+    this.velocity.x = nx * Math.min(4.5, 1.2 + impactMph * 0.055);
+    this.velocity.z = nz * Math.min(4.5, 1.2 + impactMph * 0.055);
+    this.yawRate += (nx * Math.cos(this.heading) - nz * Math.sin(this.heading)) * Math.min(1.3, impactMph * 0.014);
 
     if (!this.isGrounded) {
       this.forwardSpeed = Math.max(10, Math.abs(this.forwardSpeed));
@@ -1306,6 +1310,8 @@ export class PhysicsEngine {
     bannerText: string
   ) {
     if (this.mode === 'EXPLODED' || this.isSinking) return;
+
+    this.car.crumple.impact(location, severity);
 
     const dmgPoints = Math.min(100, Math.max(3, severity * 0.85));
     this.health = Math.max(0, this.health - dmgPoints);

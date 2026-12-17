@@ -1,12 +1,16 @@
 import * as THREE from 'three';
 import { ComponentDamage, WingStatus } from '../types/game';
 import { WorldTextureSet } from '../world/ProceduralTextures';
+import { CrumpleBody } from '../physics/CrumpleBody';
 
 export class SupercarModel {
   public root: THREE.Group;
   public chassisBody: THREE.Group;
   public charredCoreGroup: THREE.Group;
   private isExploded = false;
+  private readonly bodyMeshes: THREE.Mesh[] = [];
+  public readonly crumple = new CrumpleBody();
+  private readonly bodyVertices: { mesh: THREE.Mesh; original: Float32Array; local: THREE.Vector3[] }[] = [];
 
   // Detachable / deformable sub-assemblies
   public frontBumperGroup: THREE.Group;
@@ -156,6 +160,7 @@ export class SupercarModel {
     lowerTub.castShadow = true;
     lowerTub.receiveShadow = true;
     this.chassisBody.add(lowerTub);
+    this.bodyMeshes.push(lowerTub);
 
     // Sculpted front hood deck sloping aggressively downward
     const frontHood = new THREE.Mesh(new THREE.BoxGeometry(1.78, 0.22, 1.45), obsidianPaint);
@@ -163,6 +168,7 @@ export class SupercarModel {
     frontHood.rotation.x = 0.14;
     frontHood.castShadow = true;
     this.chassisBody.add(frontHood);
+    this.bodyMeshes.push(frontHood);
 
     // Front fenders over wheel arches
     for (const side of [-1, 1]) {
@@ -170,11 +176,13 @@ export class SupercarModel {
       frontFender.position.set(side * 0.92, 0.62, -1.32);
       frontFender.castShadow = true;
       this.chassisBody.add(frontFender);
+      this.bodyMeshes.push(frontFender);
 
       const rearHaunch = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.46, 1.75), obsidianPaint);
       rearHaunch.position.set(side * 0.95, 0.68, 1.18);
       rearHaunch.castShadow = true;
       this.chassisBody.add(rearHaunch);
+      this.bodyMeshes.push(rearHaunch);
     }
 
     // Cockpit interior (2 sport bucket seats + dashboard + steering wheel)
@@ -208,12 +216,14 @@ export class SupercarModel {
     roofCanopy.position.set(0, 1.16, 0.22);
     roofCanopy.castShadow = true;
     this.chassisBody.add(roofCanopy);
+    this.bodyMeshes.push(roofCanopy);
 
     // Hexagonal Louvered V12 Engine Deck
     const engineDeck = new THREE.Mesh(new THREE.BoxGeometry(1.36, 0.12, 1.35), satinCarbon);
     engineDeck.position.set(0, 0.96, 1.25);
     engineDeck.rotation.x = -0.24;
     this.chassisBody.add(engineDeck);
+    this.bodyMeshes.push(engineDeck);
 
     // ========================================================================
     // 2. FRONT BUMPER, SPLITTER & Y-SHAPED LED HEADLIGHTS (Deformable/Detachable)
@@ -492,6 +502,45 @@ export class SupercarModel {
 
     // Initialize wings in stowed state
     this.updateWingAnimation(0, 0, 0, 0, false);
+    for (const group of [this.frontBumperGroup, this.rearDiffuserGroup, this.leftDoorGroup, this.rightDoorGroup]) {
+      group.traverse(o => { if (o instanceof THREE.Mesh) this.bodyMeshes.push(o); });
+    }
+    this.chassisBody.updateMatrixWorld(true);
+    const inverseBody = this.chassisBody.matrixWorld.clone().invert();
+    for (const mesh of this.bodyMeshes) {
+      mesh.geometry = mesh.geometry.clone();
+      const attr = mesh.geometry.getAttribute('position');
+      const transform = inverseBody.clone().multiply(mesh.matrixWorld);
+      const local = Array.from({ length: attr.count }, (_, i) => new THREE.Vector3().fromBufferAttribute(attr, i).applyMatrix4(transform));
+      this.bodyVertices.push({ mesh, original: new Float32Array(attr.array), local });
+    }
+  }
+
+  public updateCrumple(dt: number) {
+    this.crumple.step(dt);
+    this.chassisBody.updateMatrixWorld(true);
+    const bodyInverse = this.chassisBody.matrixWorld.clone().invert();
+    const delta = new THREE.Vector3();
+    for (const { mesh, original, local } of this.bodyVertices) {
+      const toMesh = new THREE.Matrix3().setFromMatrix4(bodyInverse.clone().multiply(mesh.matrixWorld)).invert();
+      const attr = mesh.geometry.getAttribute('position');
+      const c = this.crumple.offset;
+      for (let i = 0; i < local.length; i++) {
+        const p = local[i];
+        const front = Math.max(0, Math.min(1, (-p.z - 0.35) / 1.9));
+        const rear = Math.max(0, Math.min(1, (p.z - 0.35) / 1.9));
+        const left = Math.max(0, Math.min(1, (-p.x - 0.2) / 0.85));
+        const right = Math.max(0, Math.min(1, (p.x - 0.2) / 0.85));
+        const top = Math.max(0, Math.min(1, (p.y - 0.55) / 0.65));
+        const bottom = Math.max(0, Math.min(1, (0.55 - p.y) / 0.4));
+        const buckle = Math.sin(p.z * 7 + p.x * 3) * (c[0] * front + c[1] * rear) * 0.12;
+        delta.set(c[2] * left - c[3] * right, -c[4] * top + c[5] * bottom + buckle, c[0] * front - c[1] * rear).applyMatrix3(toMesh);
+        attr.setXYZ(i, original[i * 3] + delta.x, original[i * 3 + 1] + delta.y, original[i * 3 + 2] + delta.z);
+      }
+      attr.needsUpdate = true;
+      mesh.geometry.computeVertexNormals();
+      mesh.geometry.computeBoundingSphere();
+    }
   }
 
   private smoothStep(edge0: number, edge1: number, x: number): number {

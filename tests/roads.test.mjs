@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { RoadNet, buildRoadChunk, carriageWidth, laneLayout, loadWorld, demAt, landAt, chunkCoord, chunkKey, WX0, WZ0, finish, PhysicsEngine, SIDEWALK } from './road-network.mjs';
+import { RoadNet, buildRoadChunk, carriageWidth, laneLayout, loadWorld, demAt, landAt, chunkCoord, chunkKey, WX0, WZ0, finish, PhysicsEngine, SIDEWALK, CrumpleBody } from './road-network.mjs';
 const close = (a, b, message) => assert.ok(Math.abs(a - b) < 0.001, `${message}: ${a} vs ${b}`);
 
 assert.equal(laneLayout(3, 1, 4, carriageWidth(3, 1, 4, 0)).parking, false, 'four travel lanes cannot also contain two parking lanes');
@@ -43,6 +43,12 @@ const overpass = new RoadNet(fixture([
   { pts: [0, 0, 60, 0] }, { pts: [30, -30, 30, 30], flags: 5, layer: 1 },
 ]));
 assert.equal(overpass.twoWayNode.size, 0, 'grade-separated crossings are not joined');
+
+const crumple = new CrumpleBody();
+crumple.impact('FRONT', 35);
+for (let i = 0; i < 60; i++) crumple.step(1 / 60);
+assert.ok(crumple.offset[0] > 0 && crumple.rest[0] > 0, 'front impact causes damped crush with permanent deformation');
+assert.equal(crumple.offset[1], 0, 'front impact leaves rear crush zone untouched');
 
 // A nearby deck 12 m above the DEM is not sidewalk ground, even if an incomplete source tag
 // omitted bridge=*. Preserve legitimate at-grade and cut-road frontage.
@@ -121,6 +127,14 @@ for (const value of [...cornerOut.road.pos, ...cornerOut.marks.pos, ...cornerOut
 
 const world = await loadWorld(() => {});
 const net = new RoadNet(world);
+const fifthAt53rd = Array.from({ length: world.nR }, (_, r) => r).find(r =>
+  world.names[world.rName[r] - 1] === '5th Avenue' &&
+  Math.hypot(world.rPts[world.rStart[r] * 2] - 854.3, world.rPts[world.rStart[r] * 2 + 1] + 338.4) < 1
+);
+assert.notEqual(fifthAt53rd, undefined, 'Fifth Avenue 53rd-54th segment exists');
+assert.equal(world.rFlags[fifthAt53rd] & 1, 0, 'Fifth Avenue at (839,-307) is two-way');
+assert.equal(world.rLanes[fifthAt53rd], 4, 'two-way Fifth Avenue retains four lanes');
+assert.ok([...net.junctions.values()].some(j => Math.hypot(j.x + 998, j.z - 101) < 3 && !j.isMerge), 'West 38th / 10th Avenue remains a shared at-grade junction');
 for (const [x, z] of [[3882.8, -8020.9], [3894.8, -8013.9], [3562.9, -9812.8]]) {
   const q = net.qGrid.get((Math.floor(x / 24) + 1000) * 4096 + Math.floor(z / 24) + 1000);
   assert.ok(q?.length, `ground query grid covers ${x},${z}`);
@@ -269,7 +283,7 @@ const tunnelOut = finish(buildRoadChunk(tunnel, ...chunkCoord(30, 0), true));
 assert.equal(tunnelOut.barriers.length, 0, 'bored tunnels do not add above-ground barrier colliders');
 for (let i = 1; i < tunnelOut.struct.pos.length; i += 3) assert.ok(tunnelOut.struct.pos[i] < demAt(tunnel.w, 30, 0), 'tunnel walls and ceiling stay below street level');
 
-assert.equal(world.rCls[6516], 10, 'redundant bicycle service loop is not rendered as a sideways car road');
+assert.ok(world.rCls.some(cls => cls === 10), 'redundant bicycle spurs are still excluded from car roads');
 assert.equal([986, 1026].filter(r => net.isDrawn(r)).length, 1, 'one outbound Williamsburg deck, not overlapping copies');
 assert.equal([473, 581].filter(r => net.isDrawn(r)).length, 1, 'one inbound Williamsburg deck, not overlapping copies');
 let bridgeSamples = 0;

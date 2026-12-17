@@ -208,6 +208,13 @@ export async function loadWorld(progress: (s: string, f: number) => void): Promi
     rCls[i] = r[0]; rFlags[i] = r[1]; rLayer[i] = r[2]; rLanes[i] = r[3]; rName[i] = r[4]; rWidthTag[i] = r[5] / 10;
     rStart[i] = ro; rN[i] = r[6];
     const pts = decodePoly(r, 7, r[6]);
+    // Gameplay override: Fifth Avenue between 53rd and 54th is bidirectional.
+    if (raw.names[r[4] - 1] === '5th Avenue' && r[2] === 0 && !(r[1] & 12) &&
+        Math.hypot(pts[0] - 854.3, pts[1] + 338.4) < 1 &&
+        Math.hypot(pts[pts.length - 2] - 815.2, pts[pts.length - 1] + 267.5) < 1) {
+      rFlags[i] &= ~1;
+      rLanes[i] = 4;
+    }
     rPts.set(pts, ro * 2);
     ro += r[6];
   }

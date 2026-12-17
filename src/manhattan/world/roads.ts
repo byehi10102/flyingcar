@@ -134,6 +134,28 @@ function splitMissingCrossings(w: WorldData) {
     const p = w.rStart[r] + k, key = nkey(w.rPts[p * 2], w.rPts[p * 2 + 1]);
     uses.set(key, (uses.get(key) ?? 0) + 1);
   }
+  for (let r = 0; r < w.nR; r++) {
+    const s = w.rStart[r], n = w.rN[r], end = s + n - 1;
+    if (n < 2 || w.rLayer[r] !== 0 || (w.rFlags[r] & 12)) continue;
+    const ax = w.rPts[s * 2], az = w.rPts[s * 2 + 1];
+    const dx = w.rPts[end * 2] - ax, dz = w.rPts[end * 2 + 1] - az, len = Math.hypot(dx, dz);
+    // Parking-space stubs are not full-width intersections. Keep the access aisles.
+    if (w.rCls[r] === 7 && !w.rName[r] && !w.rLanes[r] && n === 2 && len < 8 &&
+        (uses.get(nkey(ax, az)) === 1 || uses.get(nkey(ax + dx, az + dz)) === 1)) {
+      w.rCls[r] = 11;
+      continue;
+    }
+    const name = w.names[w.rName[r] - 1] || '';
+    if (w.rCls[r] < 3 || w.rCls[r] > 6 || !/^(?:(?:East|West) \d+(?:st|nd|rd|th) Street|\d+(?:st|nd|rd|th) Avenue)$/.test(name) || len < 20) continue;
+    // Straighten survey wiggles only between existing junctions; shared nodes stay put.
+    for (let k = s + 1; k < end; k++) {
+      const x = w.rPts[k * 2], z = w.rPts[k * 2 + 1];
+      if (uses.get(nkey(x, z)) !== 1) continue;
+      const t = ((x - ax) * dx + (z - az) * dz) / (len * len);
+      if (t <= 0 || t >= 1 || Math.abs((x - ax) * dz - (z - az) * dx) / len > 1.5) continue;
+      w.rPts[k * 2] = ax + t * dx; w.rPts[k * 2 + 1] = az + t * dz;
+    }
+  }
   const sampled: number[] = [], starts = new Uint32Array(w.nR), counts = new Uint16Array(w.nR);
   for (let r = 0; r < w.nR; r++) {
     const s = w.rStart[r], n = w.rN[r];

@@ -138,6 +138,11 @@ export class PropKit {
     this.g.meter = mk((b) => { b.cyl(0, 0, 0, 0.04, 0.04, 1.2, 6, [0.4, 0.4, 0.4], false); b.box(0, 1.2, 0, 0.18, 0.28, 0.14, 0, [0.12, 0.28, 0.16]); });
     this.g.sign = mk((b) => { b.cyl(0, 0, 0, 0.04, 0.04, 3.1, 6, [0.4, 0.4, 0.42], false); b.box(0, 2.75, 0.04, 0.9, 0.22, 0.03, 0, [0.05, 0.35, 0.18]); b.box(0, 2.45, 0.04, 0.85, 0.2, 0.03, 0, [0.05, 0.35, 0.18]); b.box(0, 2.78, 0.07, 0.8, 0.03, 0.01, 0, [0.9, 0.9, 0.9]); b.box(0, 2.48, 0.07, 0.75, 0.03, 0.01, 0, [0.9, 0.9, 0.9]); });
     this.g.manhole = mk((b) => b.cyl(0, 0, 0, 0.46, 0.46, 0.012, 14, [0.15, 0.145, 0.14], true));
+    this.g.plaza = mk((b) => {
+      b.cyl(0, 0, 0, 1.35, 1.35, 0.12, 20, [0.48, 0.47, 0.43], true);
+      b.cyl(0, 0.12, 0, 0.72, 0.72, 0.08, 16, [0.3, 0.46, 0.49], true);
+      b.cyl(0, 0.20, 0, 0.10, 0.02, 0.58, 7, [0.54, 0.66, 0.68], false);
+    });
     this.g.bollard = mk((b) => b.cyl(0, 0, 0, 0.1, 0.1, 0.9, 8, [0.12, 0.12, 0.13], true));
     // trees
     const canopy = new GBuf();
@@ -601,7 +606,7 @@ export function* buildChunkProps(
   const out: THREE.Object3D[] = [];
   const key = chunkKey(cx, cz);
   const x0 = WX0 + cx * CHUNK, z0 = WZ0 + cz * CHUNK;
-  const lists: Record<string, number[]> = { lamp: [], signal: [], hydrant: [], bench: [], rack: [], basket: [], busstop: [], meter: [], sign: [], manhole: [], bollard: [] };
+  const lists: Record<string, number[]> = { lamp: [], signal: [], hydrant: [], bench: [], rack: [], basket: [], busstop: [], meter: [], sign: [], manhole: [], bollard: [], plaza: [] };
   const rawCols: Record<string, Array<{ x: number; y: number; z: number; rot: number }>> = {
     lamp: [], signal: [], hydrant: [], bench: [], rack: [], basket: [], busstop: [], meter: [], sign: [], bollard: [],
   };
@@ -620,6 +625,17 @@ export function* buildChunkProps(
 
   for (let i = 0; i < road.manholes.length; i += 3) {
     mat4(road.manholes[i], road.manholes[i + 1], road.manholes[i + 2], 0, 1, 1, 1, lists.manhole);
+  }
+
+  const step = 76;
+  for (let gx = Math.ceil(x0 / step); gx * step < x0 + CHUNK; gx++) {
+    for (let gz = Math.ceil(z0 / step); gz * step < z0 + CHUNK; gz++) {
+      if (hash2(gx, gz) > 0.18) continue;
+      const x = gx * step + 19, z = gz * step + 31;
+      if (!landAt(w, x, z) || inInlandLake(w, x, z) || nearRoad(net, w, x, z, 7) ||
+          col?.nearSolid(x, z, 3, demAt(w, x, z) + 2.5)) continue;
+      mat4(x, net.groundRoadY(x, z) + SIDEWALK, z, hash2(gx, gz + 1) * Math.PI, 1, 1, 1, lists.plaza);
+    }
   }
 
   // 1. Systematic 4-corner intersection mast-arm traffic signals:
