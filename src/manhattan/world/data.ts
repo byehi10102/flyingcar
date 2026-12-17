@@ -52,12 +52,112 @@ async function gunzipB64(b64: string): Promise<string> {
   return await new Response(stream).text();
 }
 
+// The source data around this block contains tunnel approaches and many short,
+// diagonal connector ways. Replace that one block with a small orthogonal district
+// so the generated junction and signal systems have clean four-way crossings.
+function retrofitMidtownDistrict(raw: any) {
+  const cx = 1020, cz = 1360;
+  const h = [0.878, 0.479];       // local east/west street axis
+  const v = [0.479, -0.878];      // perpendicular avenue axis
+  const half = 145;
+  const toLocal = (x: number, z: number) => ({ q: (x - cx) * h[0] + (z - cz) * h[1], r: (x - cx) * v[0] + (z - cz) * v[1] });
+  const crossesBlock = (a: { q: number; r: number }, b: { q: number; r: number }) => {
+    const dx = b.q - a.q, dr = b.r - a.r;
+    let t0 = 0, t1 = 1;
+    for (const [p, d] of [[a.q + half, dx], [half - a.q, -dx], [a.r + half, dr], [half - a.r, -dr]] as [number, number][]) {
+      if (Math.abs(d) < 1e-6) { if (p < 0) return false; continue; }
+      const t = -p / d;
+      if (d > 0) t0 = Math.max(t0, t); else t1 = Math.min(t1, t);
+      if (t0 > t1) return false;
+    }
+    return true;
+  };
+  const rawRoadPoints = (r: number[]) => {
+    const out: [number, number][] = [];
+    let x = 0, z = 0;
+    for (let i = 0; i < r[6]; i++) { x += r[7 + i * 2]; z += r[8 + i * 2]; out.push([x / 10, z / 10]); }
+    return out;
+  };
+
+  // Keep highways, bridges, tunnels, and the surrounding network. Only surface
+  // local streets are removed, which confines the retrofit to this district.
+  raw.roads = raw.roads.filter((r: number[]) => {
+    if (r[0] > 7 || (r[1] & 12) || r[2] !== 0) return true;
+    const p = rawRoadPoints(r);
+    for (let i = 0; i + 1 < p.length; i++) if (crossesBlock(toLocal(...p[i]), toLocal(...p[i + 1]))) return false;
+    return true;
+  });
+
+  const nameIds = new Map<string, number>();
+  const nameId = (name: string) => {
+    const id = nameIds.get(name);
+    if (id !== undefined) return id;
+    const existing = raw.names.indexOf(name) + 1;
+    if (existing) return nameIds.set(name, existing), existing;
+    raw.names.push(name);
+    const newId = raw.names.length;
+    nameIds.set(name, newId);
+    return newId;
+  };
+  const encodedLine = (points: [number, number][]) => {
+    const out: number[] = [];
+    let px = 0, pz = 0;
+    for (const [x, z] of points) {
+      const ix = Math.round(x * 10), iz = Math.round(z * 10);
+      out.push(ix - px, iz - pz); px = ix; pz = iz;
+    }
+    return out;
+  };
+  const addRoad = (name: string, points: [number, number][]) => {
+    const encoded = encodedLine(points);
+    raw.roads.push([4, 0, 0, 2, nameId(name), 0, points.length, ...encoded]);
+  };
+  const worldPoint = (q: number, r: number): [number, number] => [cx + h[0] * q + v[0] * r, cz + h[1] * q + v[1] * r];
+  const grid = [-125, -75, -25, 25, 75, 125];
+  for (let i = 0; i < grid.length; i++) {
+    const q = grid[i];
+    addRoad(`Midtown Grid Avenue ${i + 1}`, [worldPoint(q, -180), worldPoint(q, 180)]);
+    const r = grid[i];
+    addRoad(`Midtown Grid Street ${i + 1}`, [worldPoint(-180, r), worldPoint(180, r)]);
+  }
+
+  // Clear old footprints in the same block before adding regular, road-fronting
+  // buildings. The existing building renderer handles these raw records normally.
+  raw.bld = raw.bld.filter((b: number[]) => {
+    const p = rawBuildingPoints(b);
+    const local = p.map(([x, z]) => toLocal(x, z));
+    const q0 = Math.min(...local.map((a) => a.q)), q1 = Math.max(...local.map((a) => a.q));
+    const r0 = Math.min(...local.map((a) => a.r)), r1 = Math.max(...local.map((a) => a.r));
+    return q1 < -half - 18 || q0 > half + 18 || r1 < -half - 18 || r0 > half + 18;
+  });
+  const addBuilding = (q: number, r: number, w: number, d: number, height: number, use: number, cls: number) => {
+    const corners = [[q - w / 2, r - d / 2], [q + w / 2, r - d / 2], [q + w / 2, r + d / 2], [q - w / 2, r + d / 2]] as [number, number][];
+    const points = corners.map(([a, b]) => worldPoint(a, b));
+    raw.bld.push([4, Math.round(height * 10), 0, 1980, use * 1000 + cls * 10, 0, 0, ...encodedLine(points)]);
+  };
+  const blockCenters = [-100, -50, 0, 50, 100];
+  let seed = 0;
+  for (const q of blockCenters) for (const r of blockCenters) {
+    const tall = (seed++ % 7) === 0;
+    addBuilding(q - 18, r + 17, 30, 32, tall ? 54 : 18 + (seed % 4) * 5, 3, 4);
+    addBuilding(q + 20, r - 18, 27, 29, 14 + (seed % 5) * 4, 4, 19);
+  }
+}
+
+function rawBuildingPoints(b: number[]): [number, number][] {
+  const out: [number, number][] = [];
+  let x = 0, z = 0;
+  for (let i = 0; i < b[0]; i++) { x += b[7 + i * 2]; z += b[8 + i * 2]; out.push([x / 10, z / 10]); }
+  return out;
+}
+
 export async function loadWorld(progress: (s: string, f: number) => void): Promise<WorldData> {
   progress('Decompressing real-world dataset', 0.02);
   const json = await gunzipB64(blob);
   await new Promise((r) => setTimeout(r, 0));
   progress('Parsing geometry', 0.08);
   const raw = JSON.parse(json);
+  retrofitMidtownDistrict(raw);
   await new Promise((r) => setTimeout(r, 0));
 
   // land
