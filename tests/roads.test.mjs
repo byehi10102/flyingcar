@@ -135,6 +135,9 @@ assert.notEqual(fifthAt53rd, undefined, 'Fifth Avenue 53rd-54th segment exists')
 assert.equal(world.rFlags[fifthAt53rd] & 1, 0, 'Fifth Avenue at (839,-307) is two-way');
 assert.equal(world.rLanes[fifthAt53rd], 4, 'two-way Fifth Avenue retains four lanes');
 assert.ok([...net.junctions.values()].some(j => Math.hypot(j.x + 998, j.z - 101) < 3 && !j.isMerge), 'West 38th / 10th Avenue remains a shared at-grade junction');
+const east17th = Array.from({ length: world.nR }, (_, r) => r).find(r => world.names[world.rName[r] - 1] === 'East 17th Street' && Math.hypot(world.rPts[world.rStart[r] * 2] - 367, world.rPts[world.rStart[r] * 2 + 1] - 2747.5) < 1);
+assert.notEqual(east17th, undefined, 'East 17th Street through 2nd Avenue exists');
+assert.ok(Array.from({ length: world.rN[east17th] }, (_, k) => world.rStart[east17th] + k).every(p => Math.hypot(world.rPts[p * 2] - 164.8, world.rPts[p * 2 + 1] - 2636) > 0.1), 'snapped East 17th / 2nd Avenue junction has no stray pre-snap vertex');
 for (const [x, z] of [[3882.8, -8020.9], [3894.8, -8013.9], [3562.9, -9812.8]]) {
   const q = net.qGrid.get((Math.floor(x / 24) + 1000) * 4096 + Math.floor(z / 24) + 1000);
   assert.ok(q?.length, `ground query grid covers ${x},${z}`);

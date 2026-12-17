@@ -228,10 +228,10 @@ function splitMissingCrossings(w: WorldData) {
     }
   }
 
-  const splits = new Map<number, { t: number; x: number; z: number }[]>();
-  const addSplit = (pk: number, t: number, x: number, z: number) => {
+  const splits = new Map<number, { t: number; x: number; z: number; node?: number }[]>();
+  const addSplit = (pk: number, t: number, x: number, z: number, node?: number) => {
     let a = splits.get(pk); if (!a) splits.set(pk, (a = []));
-    a.push({ t, x, z });
+    a.push({ t, x, z, node });
   };
 
   // Pass 1: proper interior segment-segment X-crossings
@@ -272,8 +272,8 @@ function splitMissingCrossings(w: WorldData) {
           if (!splitA && !splitB) continue;
           if (!splitA) { ix = u < 0.5 ? a0x : a1x; iz = u < 0.5 ? a0z : a1z; }
           else if (!splitB) { ix = v < 0.5 ? b0x : b1x; iz = v < 0.5 ? b0z : b1z; }
-          if (splitA) addSplit(pkA, u, ix, iz);
-          if (splitB) addSplit(pkB, v, ix, iz);
+          if (splitA) addSplit(pkA, u, ix, iz, splitB ? undefined : sB + iB + (v < 0.5 ? 0 : 1));
+          if (splitB) addSplit(pkB, v, ix, iz, splitA ? undefined : sA + iA + (u < 0.5 ? 0 : 1));
         }
       }
     }
@@ -304,19 +304,27 @@ function splitMissingCrossings(w: WorldData) {
         if (LB < 2.4) continue;
         if (Math.abs(tx * dbz - tz * dbx) <= 0.14 * LB) continue;
         const t = ((px - b0x) * dbx + (pz - b0z) * dbz) / (LB * LB);
+        const ex = t < 0.5 ? b0x : b1x, ez = t < 0.5 ? b0z : b1z;
+        const endDistance = Math.hypot(px - ex, pz - ez);
+        if (endDistance > 0.05 && endDistance < (w.rCls[rA] <= 1 || w.rCls[rB] <= 1 ? 0.35 : 0.75) && !snappedNodes.has(nk)) {
+          snappedNodes.add(nk);
+          for (const idx of byNode.get(nk) || []) { pts[idx * 2] = ex; pts[idx * 2 + 1] = ez; }
+          break;
+        }
         if (t * LB <= 1.1 || (1 - t) * LB <= 1.1) continue;
         const qx = b0x + t * dbx, qz = b0z + t * dbz;
         const dist = Math.hypot(px - qx, pz - qz);
         if (dist > (w.rCls[rA] <= 1 || w.rCls[rB] <= 1 ? 0.35 : 1.65)) continue;
         if (dist <= 0.35) {
-          addSplit(pkB, t, px, pz);
+          addSplit(pkB, t, px, pz, sA + k);
         } else if (!snappedNodes.has(nk)) {
           snappedNodes.add(nk);
           for (const vIdx of byNode.get(nk) || []) {
             pts[vIdx * 2] = qx;
             pts[vIdx * 2 + 1] = qz;
           }
-          addSplit(pkB, t, qx, qz);
+          addSplit(pkB, t, qx, qz, sA + k);
+          break;
         }
       }
     }
@@ -324,6 +332,26 @@ function splitMissingCrossings(w: WorldData) {
 
   if (splits.size === 0) return;
 
+  // Close split candidates must share one node, not silently drop one street's connection.
+  const merged = new Map<number, { x: number; z: number }>();
+  const resolve = (x: number, z: number): { x: number; z: number } => {
+    const next = merged.get(nkey(x, z));
+    return next ? resolve(next.x, next.z) : { x, z };
+  };
+  for (const [pk, list] of splits) {
+    const r = Math.floor(pk / 65536), p = w.rStart[r] + pk % 65536;
+    let previous = resolve(pts[p * 2], pts[p * 2 + 1]);
+    const end = resolve(pts[(p + 1) * 2], pts[(p + 1) * 2 + 1]);
+    list.sort((a, b) => a.t - b.t);
+    for (const split of list) {
+      const point = resolve(split.node === undefined ? split.x : pts[split.node * 2], split.node === undefined ? split.z : pts[split.node * 2 + 1]);
+      const candidate = Math.hypot(point.x - end.x, point.z - end.z) < 0.45 ? end : previous;
+      const target = resolve(candidate.x, candidate.z);
+      if (Math.hypot(point.x - target.x, point.z - target.z) < 0.45 && nkey(point.x, point.z) !== nkey(target.x, target.z)) {
+        merged.set(nkey(point.x, point.z), target);
+      } else previous = point;
+    }
+  }
   const newPts: number[] = [];
   const newStart = new Uint32Array(w.nR);
   const newN = new Uint16Array(w.nR);
@@ -332,19 +360,21 @@ function splitMissingCrossings(w: WorldData) {
     newStart[r] = newPts.length >> 1;
     let count = 0;
     for (let i = 0; i < n; i++) {
-      const ax = pts[(s + i) * 2], az = pts[(s + i) * 2 + 1];
+      const { x: ax, z: az } = resolve(pts[(s + i) * 2], pts[(s + i) * 2 + 1]);
       newPts.push(ax, az);
       count++;
       if (i + 1 < n) {
         const sp = splits.get(r * 65536 + i);
         if (sp && sp.length > 0) {
           sp.sort((a, b) => a.t - b.t);
-          const bx = pts[(s + i + 1) * 2], bz = pts[(s + i + 1) * 2 + 1];
+          const { x: bx, z: bz } = resolve(pts[(s + i + 1) * 2], pts[(s + i + 1) * 2 + 1]);
           let lx = ax, lz = az;
           for (const p of sp) {
-            if (Math.hypot(p.x - lx, p.z - lz) < 0.45 || Math.hypot(p.x - bx, p.z - bz) < 0.45) continue;
-            newPts.push(p.x, p.z);
-            lx = p.x; lz = p.z;
+            // A touching street may have snapped after this split was scheduled.
+            const { x, z } = resolve(p.node === undefined ? p.x : pts[p.node * 2], p.node === undefined ? p.z : pts[p.node * 2 + 1]);
+            if (Math.hypot(x - lx, z - lz) < 0.45 || Math.hypot(x - bx, z - bz) < 0.45) continue;
+            newPts.push(x, z);
+            lx = x; lz = z;
             count++;
           }
         }
@@ -709,7 +739,7 @@ export class RoadNet {
   private smoothSurfaceConnections() {
     const w = this.w, pts = w.rPts;
     const groundNodes = new Set<number>();
-    for (let r = 0; r < w.nR; r++) if (w.rCls[r] <= 7 && (w.rFlags[r] & 12) === 0) {
+    for (let r = 0; r < w.nR; r++) if (w.rCls[r] <= 7 && !(w.rFlags[r] & 4) && !isRealTunnel(w, r)) {
       for (let k = 0; k < w.rN[r]; k++) {
         const p = w.rStart[r] + k; groundNodes.add(nkey(pts[p * 2], pts[p * 2 + 1]));
       }
@@ -728,14 +758,14 @@ export class RoadNet {
     }
     const refs: number[][] = [], edges: { a: number; b: number; len: number; grade: number }[] = [];
     for (let r = 0; r < w.nR; r++) {
-      if (w.rCls[r] > 7 || isRealTunnel(w, r)) continue;
-      const s = w.rStart[r], n = w.rN[r], bridge = !!(w.rFlags[r] & 4);
+      if (w.rCls[r] > 7) continue;
+      const s = w.rStart[r], n = w.rN[r], bridge = !!(w.rFlags[r] & 4), tunnel = isRealTunnel(w, r);
       let previous = -1;
       for (let k = 0; k < n; k++) {
         const p = s + k, nk = nkey(pts[p * 2], pts[p * 2 + 1]);
-        const atGrade = !bridge || (k === 0 || k === n - 1) && groundNodes.has(nk);
+        const atGrade = (!bridge && !tunnel) || (k === 0 || k === n - 1) && groundNodes.has(nk);
         // Layer tags change along real ramps; a shared endpoint is a connection, not an overpass.
-        const key = `${nk}:${atGrade ? 0 : k === 0 || k === n - 1 ? 'end' : Math.max(1, w.rLayer[r])}`;
+        const key = `${nk}:${atGrade ? 0 : k === 0 || k === n - 1 ? 'end' : tunnel ? `tunnel${w.rLayer[r]}` : Math.max(1, w.rLayer[r])}`;
         let id = ids.get(key);
         if (id === undefined) {
           id = heights.length; ids.set(key, id); heights.push(this.y[p]); targets.push(this.y[p]);
@@ -763,7 +793,7 @@ export class RoadNet {
             clearance[id] = Math.max(clearance[id], base + w.bH[b] + 3);
           }
         }
-        if (previous >= 0 && previous !== id) edges.push({ a: previous, b: id, len: Math.max(0.1, this.arc[p] - this.arc[p - 1]), grade: bridge ? 0.10 : 0.12 });
+        if (previous >= 0 && previous !== id) edges.push({ a: previous, b: id, len: Math.max(0.1, this.arc[p] - this.arc[p - 1]), grade: bridge || tunnel ? 0.10 : 0.12 });
         previous = id;
       }
     }

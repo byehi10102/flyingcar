@@ -5,6 +5,8 @@ const world = await loadWorld(() => {});
 const net = new RoadNet(world);
 const nodes = new Map();
 const bridgeEnds = new Map();
+const tunnelEnds = new Set();
+const roadEnds = new Map();
 const key = (p) => `${world.rPts[p * 2].toFixed(1)},${world.rPts[p * 2 + 1].toFixed(1)}`;
 for (let r = 0; r < world.nR; r++) {
   if (!net.isDrawn(r) || world.rCls[r] > 7) continue;
@@ -12,6 +14,10 @@ for (let r = 0; r < world.nR; r++) {
     const p = world.rStart[r] + k, nk = key(p);
     let list = nodes.get(nk); if (!list) nodes.set(nk, (list = []));
     list.push(r);
+    if (k === 0 || k === world.rN[r] - 1) {
+      let ends = roadEnds.get(nk); if (!ends) roadEnds.set(nk, (ends = [])); ends.push(p);
+      if ((world.rFlags[r] & 8) && (world.rLayer[r] < 0 || world.rCls[r] <= 1)) tunnelEnds.add(nk);
+    }
     if ((world.rFlags[r] & 4) && (k === 0 || k === world.rN[r] - 1)) {
       let ends = bridgeEnds.get(nk); if (!ends) bridgeEnds.set(nk, (ends = [])); ends.push(p);
     }
@@ -33,7 +39,8 @@ for (let r = 0; r < world.nR; r++) {
     assert.ok(Number.isFinite(distance) && distance >= 0, `finite segment ${r}/${k}`);
     if (distance < 0.05) continue;
     const grade = (net.y[p] - net.y[p - 1]) / distance;
-    if (bridge && Math.abs(grade) > 0.101) report.grades.push(description(k, { grade: +grade.toFixed(3) }));
+    const tunnel = (world.rFlags[r] & 8) && (world.rLayer[r] < 0 || world.rCls[r] <= 1);
+    if ((bridge || tunnel) && Math.abs(grade) > 0.101) report.grades.push(description(k, { grade: +grade.toFixed(3) }));
     if (k + 1 < n) {
       const next = (net.y[p + 1] - net.y[p]) / (net.arc[p + 1] - net.arc[p] || 1);
       if (bridge) {
@@ -64,9 +71,13 @@ for (const field of ['heightErrors', 'grades', 'kinks', 'disconnected', 'hairpin
 }
 console.log(JSON.stringify(summary, null, 2));
 assert.equal(report.heightErrors.length, 0, 'all elevated road samples match the driving surface');
-assert.equal(report.grades.length, 0, 'all bridge segments stay below 10.1% grade');
+assert.equal(report.grades.length, 0, 'all bridge and tunnel segments stay below 10.1% grade');
 assert.equal(report.kinks.length, 0, 'all interior bridge samples have continuous slopes');
 assert.equal(report.hairpins.length, 0, 'isolated sharp service-road turns are rounded, not extruded sideways');
+for (const key of tunnelEnds) {
+  const heights = roadEnds.get(key).map(p => net.y[p]);
+  assert.ok(Math.max(...heights) - Math.min(...heights) < 0.001, `tunnel portal ${key} meets its connecting roads without a height step`);
+}
 let sharedBridgeEnds = 0;
 for (const ends of bridgeEnds.values()) if (ends.length > 1) {
   const heights = ends.map(p => net.y[p]);
