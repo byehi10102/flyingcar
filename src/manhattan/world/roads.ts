@@ -346,6 +346,11 @@ function splitMissingCrossings(w: WorldData) {
         const qx = b0x + t * dbx, qz = b0z + t * dbz;
         const dist = Math.hypot(px - qx, pz - qz);
         if (dist > (w.rCls[rA] <= 1 || w.rCls[rB] <= 1 ? 0.35 : 1.65)) continue;
+        // A bend beside its existing merge is not a second junction on the same segment.
+        if (dist > 0.35 && [kPrev, kNext].some(j => {
+          const x = pts[(sA + j) * 2], z = pts[(sA + j) * 2 + 1];
+          return nkey(x, z) === nkey(b0x, b0z) || nkey(x, z) === nkey(b1x, b1z);
+        })) continue;
         if (dist <= 0.35) {
           addSplit(pkB, t, px, pz, sA + k);
         } else if (!snappedNodes.has(nk)) {

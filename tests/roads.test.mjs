@@ -44,6 +44,14 @@ const overpass = new RoadNet(fixture([
 ]));
 assert.equal(overpass.twoWayNode.size, 0, 'grade-separated crossings are not joined');
 
+const curvedMerge = new RoadNet(fixture([
+  { cls: 6, pts: [-8.2, 3.5, -1.4, 1.1, 0, 0] },
+  { cls: 4, pts: [-1.1, 7, 0, 0] },
+]));
+assert.equal(curvedMerge.w.rN[1], 2, 'a connected merge does not gain a second junction at its preceding bend');
+close(curvedMerge.w.rPts[2], -1.4, 'merge approach keeps its original bend x');
+close(curvedMerge.w.rPts[3], 1.1, 'merge approach keeps its original bend z');
+
 for (const access of [false, true]) {
   const ways = [
     { cls: 6, pts: [0, 0, 40, 0, 80, 0] },
