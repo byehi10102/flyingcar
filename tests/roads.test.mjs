@@ -44,6 +44,25 @@ const overpass = new RoadNet(fixture([
 ]));
 assert.equal(overpass.twoWayNode.size, 0, 'grade-separated crossings are not joined');
 
+const singleDeckWorld = fixture([
+  { pts: [0, 0, 60, 0, 120, 0], flags: 5, layer: 2 },
+  { pts: [20, 2, 100, 2], flags: 5, layer: 1 },
+  { pts: [20, 2, 20, 40], cls: 1, flags: 5, layer: 1 },
+  { pts: [20, 2, -20, 40], cls: 1, flags: 5, layer: 1 },
+]);
+singleDeckWorld.names = ['George Washington Bridge Upper Level', 'George Washington Bridge Lower Level'];
+singleDeckWorld.rName.set([1, 2, 0, 0]);
+const singleDeck = new RoadNet(singleDeckWorld);
+assert.equal(singleDeck.isDrawn(1), false, 'duplicate bridge level is removed');
+for (const r of [2, 3]) {
+  const p = singleDeckWorld.rStart[r];
+  close(singleDeckWorld.rPts[p * 2 + 1], 0, 'all attached ramps move onto the surviving deck');
+  const shared = Array.from({ length: singleDeckWorld.rN[0] }, (_, k) => singleDeckWorld.rStart[0] + k)
+    .find(q => Math.hypot(singleDeckWorld.rPts[q * 2] - singleDeckWorld.rPts[p * 2], singleDeckWorld.rPts[q * 2 + 1] - singleDeckWorld.rPts[p * 2 + 1]) < 0.01);
+  assert.notEqual(shared, undefined, 'bridge gains a shared vertex for an attached ramp');
+  close(singleDeck.y[p], singleDeck.y[shared], 'ramp joins the deck without a height step');
+}
+
 const curvedMerge = new RoadNet(fixture([
   { cls: 6, pts: [-8.2, 3.5, -1.4, 1.1, 0, 0] },
   { cls: 4, pts: [-1.1, 7, 0, 0] },
@@ -314,6 +333,24 @@ for (let i = 1; i < tunnelOut.struct.pos.length; i += 3) assert.ok(tunnelOut.str
 assert.ok(world.rCls.some(cls => cls === 10), 'redundant bicycle spurs are still excluded from car roads');
 assert.equal([986, 1026].filter(r => net.isDrawn(r)).length, 1, 'one outbound Williamsburg deck, not overlapping copies');
 assert.equal([473, 581].filter(r => net.isDrawn(r)).length, 1, 'one inbound Williamsburg deck, not overlapping copies');
+for (const r of [15782, 15786, 15829, 15830, 15840, 16007, 15827, 15828, 16407, 5602, 5603, 8503, 7749, 16628]) {
+  assert.equal(net.isDrawn(r), false, `duplicate stacked bridge way ${r} is removed`);
+}
+assert.ok(net.isDrawn(16629), 'Henry Hudson keeps one complete bridge span');
+assert.equal(world.rFlags[16629] & 1, 0, 'Henry Hudson single deck carries both directions');
+assert.equal(world.rLanes[16629], 6, 'Henry Hudson preserves three lanes in each direction');
+const hudsonWalk = world.rStart[16817] + Math.floor(world.rN[16817] / 3);
+const walkX = world.rPts[hudsonWalk * 2], walkZ = world.rPts[hudsonWalk * 2 + 1];
+let walkDistance = Infinity, adjacentDeck = 0;
+for (let i = 0; i + 1 < world.rN[16629]; i++) {
+  const p = world.rStart[16629] + i, ax = world.rPts[p * 2], az = world.rPts[p * 2 + 1];
+  const dx = world.rPts[(p + 1) * 2] - ax, dz = world.rPts[(p + 1) * 2 + 1] - az;
+  const t = Math.max(0, Math.min(1, ((walkX - ax) * dx + (walkZ - az) * dz) / (dx * dx + dz * dz)));
+  const distance = Math.hypot(walkX - ax - t * dx, walkZ - az - t * dz);
+  if (distance < walkDistance) { walkDistance = distance; adjacentDeck = net.deckAt(16629, i, t, walkX, walkZ); }
+}
+assert.ok(walkDistance < 14, 'walkway regression samples the shared bridge span');
+close(net.y[hudsonWalk], adjacentDeck + SIDEWALK, 'bridge walkway follows the road deck rather than the riverbed');
 let bridgeSamples = 0;
 for (const r of [4232, 4487, 3647, 3679, 6472, 5394, 1026, 473, 474, 984]) {
   const s = world.rStart[r], n = world.rN[r];

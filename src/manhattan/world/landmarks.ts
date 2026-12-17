@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { WorldData, lonLatToXZ, demAt, signedCoast, landAt } from './data';
 import { GBuf, BldgBuf } from './buf';
 import { Override, baseElevation, pointInPoly } from './buildings';
-import { RoadNet, BIG, smooth, SIDEWALK } from './roads';
+import { RoadNet, SIDEWALK } from './roads';
 import { Collision } from './collision';
 import { makeBuildingMaterial, makeVertexColorMaterial } from './materials';
 
@@ -333,18 +333,34 @@ const BRIDGES: BridgeSpec[] = [
   { name: /Queensboro Bridge/, label: 'Queensboro Bridge', kind: 'truss', main: 0, towerH: 0, deckW: 28, side: 0, bigIdx: 3 },
 ];
 
-export function buildBridgeStructures(w: WorldData, _net: RoadNet, col: Collision): THREE.Group {
+export function buildBridgeStructures(w: WorldData, net: RoadNet, col: Collision): THREE.Group {
   const group = new THREE.Group();
   const gSt = new GBuf(), gSteel = new GBuf(), gCable = new GBuf();
   const stone = srgb(150, 138, 118), steel = srgb(92, 100, 108), gwbCol = srgb(120, 126, 130), cableCol = srgb(40, 40, 44);
-  const deckY = (bi: number, x: number, z: number) => { const B = BIG[bi]; const H = demAt(w, x, z); const sd = signedCoast(w, x, z, 1400); const sm = smooth(-B.ramp, B.ramp * 0.8, sd); return Math.max(H, H * (1 - sm) + B.C * sm); };
   for (const spec of BRIDGES) {
     const P: [number, number][] = [];
+    const roads: number[] = [];
     for (let r = 0; r < w.nR; r++) {
       if (!(w.rFlags[r] & 4) || w.rCls[r] > 4 || !w.rName[r] || !spec.name.test(w.names[w.rName[r] - 1])) continue;
+      roads.push(r);
       for (let k = 0; k < w.rN[r]; k++) P.push([w.rPts[(w.rStart[r] + k) * 2], w.rPts[(w.rStart[r] + k) * 2 + 1]]);
     }
     if (P.length < 4) continue;
+    // Beams and hangers follow the same engineered deck as driving and road rendering.
+    const deckY = (_bi: number, x: number, z: number) => {
+      let distance = Infinity, y = 0;
+      for (const r of roads) {
+        const start = w.rStart[r];
+        for (let k = 0; k + 1 < w.rN[r]; k++) {
+          const p = start + k, ax = w.rPts[p * 2], az = w.rPts[p * 2 + 1];
+          const dx = w.rPts[(p + 1) * 2] - ax, dz = w.rPts[(p + 1) * 2 + 1] - az;
+          const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1)));
+          const d = (x - ax - t * dx) ** 2 + (z - az - t * dz) ** 2;
+          if (d < distance) { distance = d; y = net.deckAt(r, k, t, x, z); }
+        }
+      }
+      return y;
+    };
     let mx = 0, mz = 0; for (const p of P) { mx += p[0]; mz += p[1]; } mx /= P.length; mz /= P.length;
     let sxx = 0, sxz = 0, szz = 0; for (const p of P) { const dx = p[0] - mx, dz = p[1] - mz; sxx += dx * dx; sxz += dx * dz; szz += dz * dz; }
     const th = 0.5 * Math.atan2(2 * sxz, sxx - szz);

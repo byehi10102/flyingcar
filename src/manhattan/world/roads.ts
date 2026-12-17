@@ -69,6 +69,78 @@ export interface SegRef { way: number; i: number }
 const splitWorlds = new WeakSet<WorldData>();
 const waterfrontName = /^(FDR Drive|West Street|South Street|West Side Highway|Henry Hudson Parkway|Harlem River Drive|Riverside Drive)$/;
 
+/** Collapse source upper/lower carriageways onto one connected bridge deck. */
+function flattenBridgeLevels(w: WorldData) {
+  const pts = w.rPts, moved = new Map<number, [number, number]>();
+  const inserts = new Map<number, { t: number; x: number; z: number }[]>();
+  for (const [name, level, twoWay] of [[/^George Washington Bridge/, 2, false], [/^Queensboro Bridge$/, 2, false], [/^Henry Hudson Parkway$/, 2, true]] as const) {
+    const roads = Array.from({ length: w.nR }, (_, r) => r).filter(r =>
+      w.rCls[r] <= 7 && (w.rFlags[r] & 4) && name.test(w.names[w.rName[r] - 1] || '') &&
+      (!twoWay || pts[w.rStart[r] * 2 + 1] < -12800));
+    const retained = roads.filter(r => w.rLayer[r] === level);
+    const anchors = new Map<number, [number, number]>();
+    for (const r of retained) for (let k = 0; k < w.rN[r]; k++) {
+      const p = w.rStart[r] + k, x = pts[p * 2], z = pts[p * 2 + 1];
+      anchors.set(nkey(x, z), [x, z]);
+    }
+    if (name.test('George Washington Bridge')) {
+      for (let r = 0; r < w.nR; r++) if (w.rCls[r] === 1 && (w.rFlags[r] & 4) && w.rLayer[r] === 1 && !w.rName[r]) roads.push(r);
+    }
+    for (const r of roads) {
+      if (w.rLayer[r] === level) continue;
+      const s = w.rStart[r], n = w.rN[r], matches: { r: number; i: number; t: number; x: number; z: number }[] = [];
+      for (let k = 0; k < n; k++) {
+        const x = pts[(s + k) * 2], z = pts[(s + k) * 2 + 1];
+        let distance = Infinity, match: typeof matches[number] | undefined;
+        for (const other of retained) {
+          const os = w.rStart[other], end = os + w.rN[other] - 1;
+          // One-way duplicates follow the same direction; opposing traffic keeps its own lane.
+          if (!twoWay && (w.rFlags[r] & 1) && (pts[(s + n - 1) * 2] - pts[s * 2]) * (pts[end * 2] - pts[os * 2])
+              + (pts[(s + n - 1) * 2 + 1] - pts[s * 2 + 1]) * (pts[end * 2 + 1] - pts[os * 2 + 1]) <= 0) continue;
+          for (let p = os; p < end; p++) {
+            const ax = pts[p * 2], az = pts[p * 2 + 1], dx = pts[(p + 1) * 2] - ax, dz = pts[(p + 1) * 2 + 1] - az;
+            const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1)));
+            const qx = ax + dx * t, qz = az + dz * t, d = Math.hypot(x - qx, z - qz);
+            if (d < distance) { distance = d; match = { r: other, i: p - os, t, x: qx, z: qz }; }
+          }
+        }
+        if (!match || distance > 18) break;
+        matches.push(match);
+      }
+      if (matches.length !== n) continue;
+      for (let k = 0; k < n; k++) {
+        const m = matches[k];
+        const node = nkey(pts[(s + k) * 2], pts[(s + k) * 2 + 1]);
+        const point = anchors.get(node) || moved.get(node) || [m.x, m.z];
+        m.x = point[0]; m.z = point[1];
+        moved.set(node, point);
+        const key = m.r * 65536 + m.i;
+        let list = inserts.get(key); if (!list) inserts.set(key, (list = [])); list.push(m);
+      }
+      w.rCls[r] = 11;
+    }
+    if (twoWay && roads.some(r => w.rCls[r] === 11)) for (const r of retained) {
+      w.rFlags[r] &= ~1; w.rLanes[r] = 6; w.rWidthTag[r] = 0;
+    }
+  }
+  if (!moved.size) return;
+  const out: number[] = [], starts = new Uint32Array(w.nR), counts = new Uint16Array(w.nR);
+  for (let r = 0; r < w.nR; r++) {
+    starts[r] = out.length / 2;
+    const s = w.rStart[r];
+    for (let k = 0; k < w.rN[r]; k++) {
+      const x = pts[(s + k) * 2], z = pts[(s + k) * 2 + 1];
+      const point = moved.get(nkey(x, z)) || [x, z];
+      out.push(...point);
+      for (const m of (inserts.get(r * 65536 + k) || []).sort((a, b) => a.t - b.t)) {
+        if (m.t > 0.001 && m.t < 0.999 && Math.hypot(out[out.length - 2] - m.x, out[out.length - 1] - m.z) > 0.1) out.push(m.x, m.z);
+      }
+    }
+    counts[r] = out.length / 2 - starts[r];
+  }
+  w.rStart = starts; w.rN = counts; w.rPts = new Float32Array(out);
+}
+
 /** Keep isolated drop-off loops from rendering as extra branches of a waterfront road. */
 function cleanWaterfrontLoops(w: WorldData) {
   const uses = new Map<number, number>(), waterfrontNodes = new Map<number, number[]>();
@@ -106,6 +178,7 @@ function cleanWaterfrontLoops(w: WorldData) {
 function splitMissingCrossings(w: WorldData) {
   if (splitWorlds.has(w)) return;
   splitWorlds.add(w);
+  flattenBridgeLevels(w);
 
   // Closed service-area outlines are polygons, not centerlines for lanes and curbs.
   for (let r = 0; r < w.nR; r++) {
@@ -210,7 +283,7 @@ function splitMissingCrossings(w: WorldData) {
         }
       }
       sampled.push(ax, az);
-      if (k + 1 >= n || w.rCls[r] > 7 || (w.rCls[r] > 1 && (w.rFlags[r] & 12) === 0)) continue;
+      if (k + 1 >= n || w.rCls[r] > 7 && !(w.rCls[r] === 10 && (w.rFlags[r] & 4)) || (w.rCls[r] > 1 && (w.rFlags[r] & 12) === 0)) continue;
       const dx = w.rPts[(s + k + 1) * 2] - ax, dz = w.rPts[(s + k + 1) * 2 + 1] - az;
       const steps = Math.ceil(Math.hypot(dx, dz) / 16);
       for (let j = 1; j < steps; j++) sampled.push(ax + dx * j / steps, az + dz * j / steps);
@@ -590,7 +663,36 @@ export class RoadNet {
     this.buildJunctions();
     this.buildContinuations();
     this.buildGrades();
+    this.alignBridgeWalkways();
     this.indexSegments();
+  }
+
+  /** Side paths on a road bridge share its deck instead of following the riverbed. */
+  private alignBridgeWalkways() {
+    const w = this.w, pts = w.rPts;
+    const roads = Array.from({ length: w.nR }, (_, r) => r).filter(r => w.rCls[r] <= 7 && this.bridgeBig[r] >= 0);
+    for (let r = 0; r < w.nR; r++) {
+      if (w.rCls[r] < 8 || w.rCls[r] > 10 || !(w.rFlags[r] & 4)) continue;
+      const start = w.rStart[r], n = w.rN[r];
+      for (let k = 0; k < n; k++) {
+        const p = start + k, x = pts[p * 2], z = pts[p * 2 + 1];
+        const a = start + Math.max(0, k - 1), b = start + Math.min(n - 1, k + 1);
+        const ux = pts[b * 2] - pts[a * 2], uz = pts[b * 2 + 1] - pts[a * 2 + 1];
+        let distance = Infinity, height = this.y[p], blend = 0;
+        for (const road of roads) for (let i = 0; i + 1 < w.rN[road]; i++) {
+          const s = w.rStart[road] + i, ax = pts[s * 2], az = pts[s * 2 + 1];
+          const dx = pts[(s + 1) * 2] - ax, dz = pts[(s + 1) * 2 + 1] - az;
+          if (Math.abs(ux * dx + uz * dz) < 0.8 * Math.hypot(ux, uz) * Math.hypot(dx, dz)) continue;
+          const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1)));
+          const d = Math.hypot(x - ax - t * dx, z - az - t * dz), edge = this.halfAt(road, i, t);
+          if (d >= distance || d > edge + 12) continue;
+          distance = d; height = this.deckAt(road, i, t, x, z) + SIDEWALK;
+          blend = 1 - smooth(edge + 3, edge + 12, d);
+        }
+        this.y[p] += (height - this.y[p]) * blend;
+      }
+    }
+    this.buildGrades();
   }
 
   halfAt(r: number, i: number, t: number): number {
@@ -776,6 +878,10 @@ export class RoadNet {
   private smoothSurfaceConnections() {
     const w = this.w, pts = w.rPts;
     const groundNodes = new Set<number>();
+    const bridgeEnds = new Set<number>();
+    for (let r = 0; r < w.nR; r++) if (w.rCls[r] <= 7 && (w.rFlags[r] & 4)) {
+      for (const p of [w.rStart[r], w.rStart[r] + w.rN[r] - 1]) bridgeEnds.add(nkey(pts[p * 2], pts[p * 2 + 1]));
+    }
     for (let r = 0; r < w.nR; r++) if (w.rCls[r] <= 7 && !(w.rFlags[r] & 4) && !isRealTunnel(w, r)) {
       for (let k = 0; k < w.rN[r]; k++) {
         const p = w.rStart[r] + k; groundNodes.add(nkey(pts[p * 2], pts[p * 2 + 1]));
@@ -802,7 +908,7 @@ export class RoadNet {
         const p = s + k, nk = nkey(pts[p * 2], pts[p * 2 + 1]);
         const atGrade = (!bridge && !tunnel) || (k === 0 || k === n - 1) && groundNodes.has(nk);
         // Layer tags change along real ramps; a shared endpoint is a connection, not an overpass.
-        const key = `${nk}:${atGrade ? 0 : k === 0 || k === n - 1 ? 'end' : tunnel ? `tunnel${w.rLayer[r]}` : Math.max(1, w.rLayer[r])}`;
+        const key = `${nk}:${atGrade ? 0 : k === 0 || k === n - 1 || bridge && bridgeEnds.has(nk) ? 'end' : tunnel ? `tunnel${w.rLayer[r]}` : Math.max(1, w.rLayer[r])}`;
         let id = ids.get(key);
         if (id === undefined) {
           id = heights.length; ids.set(key, id); heights.push(this.y[p]); targets.push(this.y[p]);
