@@ -37,7 +37,7 @@ export class ManhattanCity {
 
     // Static sunny-day lighting uniforms for the city's custom shaders.
     G.uNight.value = 0;
-    G.uSunDir.value.set(0.45, 0.75, 0.35).normalize();
+    G.uSunDir.value.set(150, 260, 130).normalize();
     G.uSunColor.value.set(1, 0.95, 0.85);
     G.uSkyColor.value.set(0.42, 0.6, 0.85);
     G.uHorizon.value.set(0.73, 0.84, 0.95);

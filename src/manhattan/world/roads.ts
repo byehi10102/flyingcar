@@ -67,6 +67,36 @@ export function laneLayout(cls: number, flags: number, lanes: number, width: num
 export interface SegRef { way: number; i: number }
 
 const splitWorlds = new WeakSet<WorldData>();
+const waterfrontName = /^(FDR Drive|West Street|South Street|West Side Highway|Henry Hudson Parkway|Harlem River Drive|Riverside Drive)$/;
+
+/** Keep isolated drop-off loops from rendering as extra branches of a waterfront road. */
+function cleanWaterfrontLoops(w: WorldData) {
+  const uses = new Map<number, number>(), waterfrontNodes = new Map<number, number[]>();
+  for (let r = 0; r < w.nR; r++) {
+    if (w.rCls[r] > 7) continue;
+    const waterfront = w.rCls[r] <= 6 && w.rLayer[r] === 0 && !(w.rFlags[r] & 12) && waterfrontName.test(w.names[w.rName[r] - 1] || '');
+    for (let k = 0; k < w.rN[r]; k++) {
+      const p = w.rStart[r] + k, key = nkey(w.rPts[p * 2], w.rPts[p * 2 + 1]);
+      uses.set(key, (uses.get(key) || 0) + 1);
+      if (waterfront) {
+        let list = waterfrontNodes.get(key); if (!list) waterfrontNodes.set(key, (list = [])); list.push(r);
+      }
+    }
+  }
+  for (let r = 0; r < w.nR; r++) {
+    if (w.rCls[r] !== 7 || w.rName[r] || w.rLanes[r] > 1 || w.rLayer[r] !== 0 || (w.rFlags[r] & 12)) continue;
+    const s = w.rStart[r], end = s + w.rN[r] - 1;
+    const parents = waterfrontNodes.get(nkey(w.rPts[s * 2], w.rPts[s * 2 + 1])) || [];
+    const otherEnd = waterfrontNodes.get(nkey(w.rPts[end * 2], w.rPts[end * 2 + 1])) || [];
+    if (!parents.some(parent => otherEnd.includes(parent))) continue;
+    let length = 0, access = false;
+    for (let p = s + 1; p <= end; p++) {
+      length += Math.hypot(w.rPts[p * 2] - w.rPts[(p - 1) * 2], w.rPts[p * 2 + 1] - w.rPts[(p - 1) * 2 + 1]);
+      if (p < end && (uses.get(nkey(w.rPts[p * 2], w.rPts[p * 2 + 1])) || 0) > 1) access = true;
+    }
+    if (!access && length < 120) w.rCls[r] = 10;
+  }
+}
 
 /**
  * Restore shared junction vertices where two at-grade surface streets cross or meet
@@ -166,7 +196,8 @@ function splitMissingCrossings(w: WorldData) {
         const ux = ax - w.rPts[(s + k - 1) * 2], uz = az - w.rPts[(s + k - 1) * 2 + 1];
         const vx = w.rPts[(s + k + 1) * 2] - ax, vz = w.rPts[(s + k + 1) * 2 + 1] - az;
         const ul = Math.hypot(ux, uz), vl = Math.hypot(vx, vz);
-        if (ul > 0.1 && vl > 0.1 && (ux * vx + uz * vz) / (ul * vl) < -0.5) {
+        const waterfront = waterfrontName.test(w.names[w.rName[r] - 1] || '');
+        if (ul > 0.1 && vl > 0.1 && (ux * vx + uz * vz) / (ul * vl) < (waterfront ? 0.7 : -0.5)) {
           // Round isolated hairpins instead of extruding a full-width sideways miter spike.
           const trim = Math.min(8, ul * 0.4, vl * 0.4);
           const bx = ax - ux / ul * trim, bz = az - uz / ul * trim;
@@ -330,7 +361,7 @@ function splitMissingCrossings(w: WorldData) {
     }
   }
 
-  if (splits.size === 0) return;
+  if (splits.size === 0) { cleanWaterfrontLoops(w); return; }
 
   // Close split candidates must share one node, not silently drop one street's connection.
   const merged = new Map<number, { x: number; z: number }>();
@@ -385,6 +416,7 @@ function splitMissingCrossings(w: WorldData) {
   w.rStart = newStart;
   w.rN = newN;
   w.rPts = new Float32Array(newPts);
+  cleanWaterfrontLoops(w);
 }
 
 export class RoadNet {

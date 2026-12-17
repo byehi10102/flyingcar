@@ -140,9 +140,9 @@ export class World {
     const g = new THREE.Group();
     this.mesh(buildSubgrade(this.w, this.net, c.cx, c.cz), this.mats.subgrade, g, false, false);
     const road: RoadChunkOut = yield* buildRoadChunk(this.net, c.cx, c.cz, true);
-    this.mesh(road.road.toGeometry(), this.mats.asphalt, g, false, true);
+    this.mesh(road.road.toGeometry(), this.mats.asphalt, g, true, true);
     this.mesh(road.marks.toGeometry(), this.mats.mark, g, false, true);
-    this.mesh(road.curbs.toGeometry(), this.mats.curb, g, false, true);
+    this.mesh(road.curbs.toGeometry(), this.mats.curb, g, true, true);
     this.mesh(road.struct.toGeometry(true), this.mats.struct, g, true, true);
     yield;
     const wp = buildWaterAndPiers(this.w, c.cx, c.cz, true, road.mask);
@@ -153,7 +153,7 @@ export class World {
     if (t.geo) {
       const mt = makeRoadMaskTexture(road.mask!);
       const m = makeTerrainMaterial(t.ctrl, mt, new THREE.Vector3(WX0 + c.cx * CHUNK, WZ0 + c.cz * CHUNK, CHUNK));
-      this.mesh(t.geo, m, g, false, true); disp.push(m, mt);
+      this.mesh(t.geo, m, g, true, true); disp.push(m, mt);
     }
     g.userData.disposables = disp;
     yield;

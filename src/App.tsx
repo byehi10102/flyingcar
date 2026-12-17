@@ -172,25 +172,48 @@ export function App() {
       );
 
       // 3. Sunny Daylight Lighting (Hemisphere Sky Bounce + Shadow-Casting Sun)
-      const hemiLight = new THREE.HemisphereLight(0xdbeeff, 0x3b424c, 0.88);
+      const hemiLight = new THREE.HemisphereLight(0xdbeeff, 0x3b424c, 0.68);
       hemiLight.position.set(0, 500, 0);
       scene.add(hemiLight);
 
       const sunLight = new THREE.DirectionalLight(0xfff5e4, 2.25);
-      sunLight.position.set(160, 280, 140);
+      const sunDirection = new THREE.Vector3(150, 260, 130).normalize();
+      sunLight.position.copy(sunDirection).multiplyScalar(360);
       sunLight.castShadow = true;
-      sunLight.shadow.mapSize.width = 1536;
-      sunLight.shadow.mapSize.height = 1536;
+      sunLight.shadow.mapSize.width = 2048;
+      sunLight.shadow.mapSize.height = 2048;
       sunLight.shadow.camera.near = 20;
       sunLight.shadow.camera.far = 620;
       const shadowBound = 135;
       sunLight.shadow.camera.left = -shadowBound;
       sunLight.shadow.camera.right = shadowBound;
       sunLight.shadow.camera.top = shadowBound;
-      sunLight.shadow.camera.bottom = shadowBound;
-      sunLight.shadow.bias = -0.0005;
+      sunLight.shadow.camera.bottom = -shadowBound;
+      sunLight.shadow.camera.updateProjectionMatrix();
+      sunLight.shadow.bias = -0.0001;
+      sunLight.shadow.normalBias = 0.08;
       scene.add(sunLight);
       scene.add(sunLight.target);
+
+      const sunDisc = new THREE.Mesh(
+        new THREE.SphereGeometry(22, 20, 12),
+        new THREE.MeshBasicMaterial({ color: 0xfff3cf, toneMapped: false, fog: false }),
+      );
+      sunDisc.frustumCulled = false;
+      scene.add(sunDisc);
+      const glowCanvas = document.createElement('canvas');
+      glowCanvas.width = glowCanvas.height = 128;
+      const glowContext = glowCanvas.getContext('2d')!;
+      const glow = glowContext.createRadialGradient(64, 64, 0, 64, 64, 64);
+      glow.addColorStop(0, 'rgba(255,245,210,0.65)');
+      glow.addColorStop(0.15, 'rgba(255,236,190,0.2)');
+      glow.addColorStop(1, 'rgba(255,236,190,0)');
+      glowContext.fillStyle = glow;
+      glowContext.fillRect(0, 0, 128, 128);
+      const glowTexture = new THREE.CanvasTexture(glowCanvas);
+      const sunGlow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture, transparent: true, depthWrite: false, toneMapped: false, fog: false }));
+      sunGlow.scale.set(220, 220, 1);
+      scene.add(sunGlow);
 
       // High-altitude fair-weather cumulus cloud layer
       const cloudGroup = new THREE.Group();
@@ -442,15 +465,13 @@ export function App() {
           lastShadowX = physics.position.x;
           lastShadowZ = physics.position.z;
           lastNearCount = nearCount;
-          sunLight.position.set(
-            physics.position.x + 150,
-            physics.position.y + 260,
-            physics.position.z + 130
-          );
+          sunLight.position.copy(physics.position).addScaledVector(sunDirection, 360);
           sunLight.target.position.copy(physics.position);
           sunLight.target.updateMatrixWorld();
           renderer.shadowMap.needsUpdate = true;
         }
+        sunDisc.position.copy(camera.position).addScaledVector(sunDirection, 5000);
+        sunGlow.position.copy(sunDisc.position);
 
         renderer.render(scene, camera);
 
@@ -469,6 +490,10 @@ export function App() {
         window.removeEventListener('keydown', onKeyDown);
         window.removeEventListener('keyup', onKeyUp);
         window.removeEventListener('resize', onResize);
+        sunDisc.geometry.dispose();
+        sunDisc.material.dispose();
+        sunGlow.material.dispose();
+        glowTexture.dispose();
         renderer.dispose();
       };
     };

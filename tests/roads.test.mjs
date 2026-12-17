@@ -44,6 +44,18 @@ const overpass = new RoadNet(fixture([
 ]));
 assert.equal(overpass.twoWayNode.size, 0, 'grade-separated crossings are not joined');
 
+for (const access of [false, true]) {
+  const ways = [
+    { cls: 6, pts: [0, 0, 40, 0, 80, 0] },
+    { cls: 7, flags: 0, lanes: 0, pts: [0, 0, 0, 15, 40, 15, 40, 0] },
+  ];
+  if (access) ways.push({ cls: 7, pts: [0, 15, -20, 15] });
+  const w = fixture(ways);
+  w.names = ['FDR Drive']; w.rName[0] = 1;
+  new RoadNet(w);
+  assert.equal(w.rCls[1], access ? 7 : 10, 'waterfront drop-off loops become paths only when they provide no other road access');
+}
+
 const crumple = new CrumpleBody();
 crumple.impact('FRONT', 35);
 for (let i = 0; i < 60; i++) crumple.step(1 / 60);
@@ -127,6 +139,11 @@ for (const value of [...cornerOut.road.pos, ...cornerOut.marks.pos, ...cornerOut
 
 const world = await loadWorld(() => {});
 const net = new RoadNet(world);
+for (const r of [2168, 5545, 15536]) assert.equal(world.rCls[r], 10, `isolated waterfront loop ${r} is not an extra car-road branch`);
+assert.equal(world.rCls[1031], 7, 'South Street service loop retains access to its connecting service road');
+const fdrFrontage = Array.from({ length: world.nR }, (_, r) => r).find(r => world.names[world.rName[r] - 1] === 'FDR Drive' && Math.hypot(world.rPts[world.rStart[r] * 2] - 1010, world.rPts[world.rStart[r] * 2 + 1] - 3754.8) < 1);
+assert.notEqual(fdrFrontage, undefined, 'FDR frontage approach exists');
+assert.ok(Array.from({ length: world.rN[fdrFrontage] }, (_, k) => world.rStart[fdrFrontage] + k).every(p => Math.hypot(world.rPts[p * 2] - 1013.1, world.rPts[p * 2 + 1] - 3756.8) > 0.1), 'sharp isolated FDR frontage bend is smoothly rounded');
 const fifthAt53rd = Array.from({ length: world.nR }, (_, r) => r).find(r =>
   world.names[world.rName[r] - 1] === '5th Avenue' &&
   Math.hypot(world.rPts[world.rStart[r] * 2] - 854.3, world.rPts[world.rStart[r] * 2 + 1] + 338.4) < 1
