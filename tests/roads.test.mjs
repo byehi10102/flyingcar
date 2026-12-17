@@ -160,6 +160,17 @@ const cornerOut = finish(buildRoadChunk(corner, ...chunkCoord(30, 0), true));
 assert.ok(cornerOut.marks.n > 0, 'curved highway has painted lane and edge markings');
 assert.equal(cornerOut.barriers.length, 0, 'surface highways have no concrete barriers');
 assert.equal(cornerOut.curbs.n, 0, 'surface highway barriers are replaced by lines, not sidewalk slabs');
+const boulevard = new RoadNet(fixture([{ cls: 2, pts: [0, 0, 60, 0], lanes: 4 }]));
+const boulevardOut = finish(buildRoadChunk(boulevard, ...chunkCoord(30, 0), true));
+assert.ok(boulevardOut.curbs.n > 0, 'surface trunk boulevards have physical curbs covering their terrain mask');
+assert.equal(boulevardOut.barriers.length, 0, 'boulevard curbs are not freeway crash barriers');
+const boulevardCrossing = new RoadNet(fixture([
+  { cls: 2, pts: [-80, 0, 0, 0, 80, 0], lanes: 4 },
+  { cls: 6, pts: [0, -80, 0, 0, 0, 80], lanes: 2 },
+]));
+const crossingOut = finish(buildRoadChunk(boulevardCrossing, ...chunkCoord(20, 0), true));
+assert.ok(crossingOut.marks.pos.some((value, i) => i % 3 === 0 && value > 8 && value < 18 && Math.abs(crossingOut.marks.pos[i + 2]) < 1),
+  'crosswalk stripes cross the surface boulevard at a real junction');
 const bridgeCorner = new RoadNet(fixture([{ pts: [0, 0, 30, 0, 60, 15], flags: 5, layer: 1 }]));
 assert.ok(finish(buildRoadChunk(bridgeCorner, ...chunkCoord(30, 0), true)).barriers.length > 0, 'bridges retain safety barriers');
 for (const value of [...cornerOut.road.pos, ...cornerOut.marks.pos, ...cornerOut.barriers]) assert.ok(Number.isFinite(value), 'geometry is finite');
@@ -178,6 +189,21 @@ const fifthAt53rd = Array.from({ length: world.nR }, (_, r) => r).find(r =>
 assert.notEqual(fifthAt53rd, undefined, 'Fifth Avenue 53rd-54th segment exists');
 assert.equal(world.rFlags[fifthAt53rd] & 1, 0, 'Fifth Avenue at (839,-307) is two-way');
 assert.equal(world.rLanes[fifthAt53rd], 4, 'two-way Fifth Avenue retains four lanes');
+for (const [x, z] of [[-742, -1360], [-715, -1440]]) {
+  const avenue = Array.from({ length: world.nR }, (_, r) => r).find(r => world.names[world.rName[r] - 1] === '12th Avenue' &&
+    Array.from({ length: world.rN[r] }, (_, k) => world.rStart[r] + k).some(p => Math.hypot(world.rPts[p * 2] - x, world.rPts[p * 2 + 1] - z) < 30));
+  assert.notEqual(avenue, undefined, '12th Avenue boulevard carriageway is present');
+  assert.equal(world.rCls[avenue], 2, 'short 12th Avenue carriageways keep boulevard classification');
+  assert.equal(world.rLanes[avenue], 4, '12th Avenue carriageways keep consistent four-lane width');
+}
+const terminalMerge = Array.from({ length: world.nR }, (_, r) => r).find(r => {
+  const s = world.rStart[r], end = s + world.rN[r] - 1;
+  return world.rCls[r] === 1 && !world.rName[r] && world.rLayer[r] === 0 &&
+    Math.hypot(world.rPts[s * 2] + 803.5, world.rPts[s * 2 + 1] + 1315.8) < 1 &&
+    Math.hypot(world.rPts[end * 2] + 809.4, world.rPts[end * 2 + 1] + 1298.2) < 1;
+});
+assert.notEqual(terminalMerge, undefined, 'West 55th terminal merge ramp is preserved');
+assert.equal(world.rLanes[terminalMerge], 1, 'short terminal merge ramp tapers as one lane into Route 9A');
 assert.ok([...net.junctions.values()].some(j => Math.hypot(j.x + 998, j.z - 101) < 3 && !j.isMerge), 'West 38th / 10th Avenue remains a shared at-grade junction');
 const east17th = Array.from({ length: world.nR }, (_, r) => r).find(r => world.names[world.rName[r] - 1] === 'East 17th Street' && Math.hypot(world.rPts[world.rStart[r] * 2] - 367, world.rPts[world.rStart[r] * 2 + 1] - 2747.5) < 1);
 assert.notEqual(east17th, undefined, 'East 17th Street through 2nd Avenue exists');

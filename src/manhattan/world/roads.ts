@@ -179,6 +179,19 @@ function splitMissingCrossings(w: WorldData) {
   if (splitWorlds.has(w)) return;
   splitWorlds.add(w);
   flattenBridgeLevels(w);
+  // The narrow 12th Avenue carriageway near West 56th is the other half of the divided boulevard.
+  for (let r = 0; r < w.nR; r++) {
+    if (w.rCls[r] === 1 && (w.rFlags[r] & 1) && w.rLayer[r] === 0 && !w.rName[r] && w.rLanes[r] === 2) {
+      const s = w.rStart[r], end = s + w.rN[r] - 1;
+      const x = (w.rPts[s * 2] + w.rPts[end * 2]) / 2, z = (w.rPts[s * 2 + 1] + w.rPts[end * 2 + 1]) / 2;
+      if (x > -820 && x < -790 && z > -1340 && z < -1280) w.rLanes[r] = 1;
+    }
+    if (w.rCls[r] !== 3 || w.rLayer[r] !== 0 || (w.rFlags[r] & 12) || w.names[w.rName[r] - 1] !== '12th Avenue') continue;
+    const s = w.rStart[r], end = s + w.rN[r] - 1;
+    const x = (w.rPts[s * 2] + w.rPts[end * 2]) / 2, z = (w.rPts[s * 2 + 1] + w.rPts[end * 2 + 1]) / 2;
+    if (x < -760 || x > -675 || z < -1490 || z > -1300) continue;
+    w.rCls[r] = 2; w.rLanes[r] = 4;
+  }
 
   // Closed service-area outlines are polygons, not centerlines for lanes and curbs.
   for (let r = 0; r < w.nR; r++) {
@@ -1591,7 +1604,7 @@ export function* buildRoadChunk(net: RoadNet, cx: number, cz: number, near: bool
         pa = cur;
       }
     };
-    if (bridge || cls >= 3 && cls <= 7) {
+    if (bridge || cls >= 2 && cls <= 7) {
       wallSide(1, trimRS, trimRE);
       wallSide(-1, trimLS, trimLE);
     }
@@ -1776,7 +1789,7 @@ export function* buildRoadChunk(net: RoadNet, cx: number, cz: number, near: bool
     }
     // crosswalks, stop lines, tactile paving at junction mouths
     const mouth = (sPos: number, dirSign: number, nearNode: boolean) => {
-      if (!nearNode || tunnel || bridge || cls <= 2 || sPos + 5.2 >= L) return;
+      if (!nearNode || tunnel || bridge || cls < 2 || cls > 7 || sPos + 5.2 >= L) return;
       // zebra bars across the road
       const sc = dirSign > 0 ? sPos + 1.2 : L - sPos - 1.2;
       const bars = Math.floor(roadW / 1.0);
