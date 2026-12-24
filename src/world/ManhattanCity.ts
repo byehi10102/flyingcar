@@ -5,35 +5,30 @@ import { World, ApproachSignalState } from '../manhattan/world/world';
 import { PropCollider } from '../manhattan/world/props';
 import { G } from '../manhattan/world/materials';
 import { hoodAt } from '../manhattan/world/hoods';
-
-export interface GroundInfo {
-  height: number;
-  type: TelemetryData['surfaceType'];
-}
-
-export interface MinimapData {
-  image: string;
-  x0: number;
-  z0: number;
-  x1: number;
-  z1: number;
-}
+import { CityModel, loadCityModel, legacyCityRequested } from '../manhattan/world/cityModel';
+import { localToGame, SITE_RIDER_SPAWN } from '../manhattan/world/siteCoords';
+import { siteCityEnabled } from './siteCity';
+import { SiteObstacles, loadSiteObstacles } from '../manhattan/world/siteObstacles';
+import { SIDEWALK } from '../manhattan/world/roads';
+import { CityWorld, GroundInfo, MinimapData } from './CityWorld';
 
 /**
  * Real-data Manhattan (OSM + NYC Open Data + DEM) wrapped behind the interface
  * the supercar physics & HUD use. Roads (incl. bridge decks), terrain, building
  * footprints, landmarks and water all come from the imported city model.
  */
-export class ManhattanCity {
+export class ManhattanCity implements CityWorld {
   public readonly group = new THREE.Group();
   public readonly waterY = -0.4;
   public readonly inner: World;
   public readonly spawn: { x: number; y: number; z: number; heading: number };
   public readonly minimap: MinimapData;
+  private readonly embedded = siteCityEnabled();
+  private obstacles: SiteObstacles | null = null;
 
-  constructor(private readonly w: WorldData, progress: (s: string, f: number) => void) {
+  constructor(private readonly w: WorldData, progress: (s: string, f: number) => void, private readonly model?: CityModel) {
     // World streams chunk groups into whatever Object3D it is given.
-    this.inner = new World(this.group as unknown as THREE.Scene, w, progress);
+    this.inner = new World(this.group as unknown as THREE.Scene, w, progress, model);
 
     // Static sunny-day lighting uniforms for the city's custom shaders.
     G.uNight.value = 0;
@@ -42,25 +37,42 @@ export class ManhattanCity {
     G.uSkyColor.value.set(0.42, 0.6, 0.85);
     G.uHorizon.value.set(0.73, 0.84, 0.95);
 
-    this.spawn = this.findSpawn(0, 120);
-    // Prewarm the chunks around the spawn so the first frame is a real street and skyline.
-    const focus = new THREE.Vector3(this.spawn.x, this.spawn.y, this.spawn.z);
-    for (let i = 0; i < 80 && this.inner.pendingNear() > 0; i++) {
-      this.inner.update(focus, 24);
-    }
-    // Prebuild initial skyline ring during loading so cross-street/avenue sightlines
-    // are complete from frame 1 and live driving stays at 60 FPS
-    for (let i = 0; i < 36; i++) {
-      this.inner.update(focus, 18);
-    }
-
+    // Start where BikeNYC's streamed city is already built (West Village dock) when embedded,
+    // otherwise use the original Times Square spawn.
+    const spawnTarget: [number, number] = siteCityEnabled()
+      ? localToGame(SITE_RIDER_SPAWN.x, SITE_RIDER_SPAWN.z)
+      : [0, 120];
+    this.spawn = this.findSpawn(spawnTarget[0], spawnTarget[1]);
     this.minimap = this.buildMinimap();
+  }
+
+  /**
+   * Builds the nearest street blocks before the game is revealed, yielding between
+   * slices so the 3D loading animation and progress bar keep painting.
+   */
+  public async warmUp(progress: (s: string, f: number) => void, wallMs = 700): Promise<void> {
+    const focus = new THREE.Vector3(this.spawn.x, this.spawn.y, this.spawn.z);
+    this.inner.update(focus, 8);
+    const total = this.inner.pendingNear();
+    if (!total) return;
+    const t0 = performance.now();
+    let lastPct = -1;
+    const yieldToBrowser = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+    while (this.inner.pendingNear() > 0 && performance.now() - t0 < wallMs) {
+      this.inner.update(focus, 16);
+      const pct = Math.round((0.84 + 0.12 * (1 - this.inner.pendingNear() / total)) * 100);
+      if (pct !== lastPct) {
+        lastPct = pct;
+        progress('Assembling nearby city blocks', pct / 100);
+      }
+      await yieldToBrowser();
+    }
   }
 
   public update(dt: number, focus?: THREE.Vector3): void {
     G.uTime.value += dt;
-    if (focus) {
-      const budget = this.inner.pendingNear() > 0 ? 4.0 : 1.6;
+    if (focus && !this.embedded) {
+      const budget = this.inner.pendingNear() > 0 ? 16.0 : this.inner.tasks.length > 0 ? 6.0 : 1.6;
       this.inner.update(focus, budget);
     }
   }
@@ -91,7 +103,10 @@ export class ManhattanCity {
       return { height: s.y, type };
     }
     if (this.isWaterAt(x, z)) return { height: this.waterY, type: 'WATER' };
-    return { height: s.y, type: 'ROAD' };
+    // The embedded BikeNYC roads are wider/flatter than the old road dataset. Removing the
+    // old 0.22 m sidewalk lip here stops the physics from tripping over invisible curbs at
+    // the old carriageway edge while the visible site road is still flat asphalt.
+    return { height: s.y - (this.embedded ? SIDEWALK : 0), type: 'ROAD' };
   }
 
   public roofAt(x: number, z: number, ceilingY: number): number {
@@ -118,11 +133,36 @@ export class ManhattanCity {
     outProps: PropCollider[],
     outBarriers: Array<{ arr: number[]; idx: number }>,
   ): void {
+    if (this.embedded && this.obstacles) {
+      outBarriers.length = 0;
+      this.obstacles.query(x, z, outProps);
+      return;
+    }
     this.inner.queryObstaclesNear(x, z, outProps, outBarriers);
   }
 
   public breakProp(p: PropCollider): void {
+    if (this.embedded && this.obstacles) {
+      this.obstacles.breakProp(p);
+      return;
+    }
     this.inner.breakProp(p);
+  }
+
+  public async loadObstacles(url: string, progress: (s: string, f: number) => void): Promise<void> {
+    progress('Indexing street trees, signs & furniture', 0.83);
+    try {
+      this.obstacles = await loadSiteObstacles(
+        this.w,
+        url,
+        // Raw site point positions can sit in the carriageway/bike lane where the site
+        // renderer shifts the visible object onto the sidewalk; skip anything under 0.9 m
+        // clear of the road so tiny props never act as invisible bumps.
+        (x, z) => this.inner.net.roadClearance(x, z) < 0.9,
+      );
+    } catch (err) {
+      console.warn('Street obstacle map unavailable:', err);
+    }
   }
 
   public resetBrokenProps(): void {
@@ -173,12 +213,22 @@ export class ManhattanCity {
     let z0 = 1e9;
     let x1 = -1e9;
     let z1 = -1e9;
-    for (const L of w.land) {
-      for (let i = 0; i < L.pts.length; i += 2) {
-        x0 = Math.min(x0, L.pts[i]);
-        x1 = Math.max(x1, L.pts[i]);
-        z0 = Math.min(z0, L.pts[i + 1]);
-        z1 = Math.max(z1, L.pts[i + 1]);
+    const grow = (x: number, z: number) => {
+      if (x < x0) x0 = x; if (x > x1) x1 = x;
+      if (z < z0) z0 = z; if (z > z1) z1 = z;
+    };
+    for (const L of w.land) for (let i = 0; i < L.pts.length; i += 2) grow(L.pts[i], L.pts[i + 1]);
+    for (let r = 0; r < w.nR; r++) {
+      const s = w.rStart[r];
+      for (let i = 0; i < w.rN[r]; i++) grow(w.rPts[(s + i) * 2], w.rPts[(s + i) * 2 + 1]);
+    }
+    if (this.model) {
+      const mb = this.model.bounds;
+      grow(mb.x0, mb.z0); grow(mb.x1, mb.z1);
+    } else {
+      for (let i = 0; i < w.nB; i++) {
+        grow(w.bBB[i * 4], w.bBB[i * 4 + 1]); grow(w.bBB[i * 4 + 2], w.bBB[i * 4 + 1]);
+        grow(w.bBB[i * 4], w.bBB[i * 4 + 3]); grow(w.bBB[i * 4 + 2], w.bBB[i * 4 + 3]);
       }
     }
     x0 -= 300;
@@ -206,6 +256,38 @@ export class ManhattanCity {
       }
       g.closePath();
       g.fill();
+    }
+    // Building footprints of the active city model. One path per footprint: a single
+    // combined 57k-ring path makes the browser's canvas fill 50x slower.
+    g.fillStyle = '#344755';
+    if (this.model) {
+      const d = this.model.data;
+      for (let i = 0; i < d.nB; i++) {
+        for (let p = d.bPolyStart[i]; p < d.bPolyStart[i + 1]; p++) {
+          const s = d.polyStart[p], e = d.polyStart[p + 1];
+          if (e - s < 3) continue;
+          g.beginPath();
+          for (let j = s; j < e; j++) {
+            const X = (d.pts[j * 2] - x0) * k;
+            const Z = (d.pts[j * 2 + 1] - z0) * k;
+            if (j > s) g.lineTo(X, Z); else g.moveTo(X, Z);
+          }
+          g.closePath();
+          g.fill();
+        }
+      }
+    } else {
+      for (let i = 0; i < w.nB; i++) {
+        const n = w.bN[i], s = w.bStart[i];
+        g.beginPath();
+        for (let j = 0; j < n; j++) {
+          const X = (w.bPts[(s + j) * 2] - x0) * k;
+          const Z = (w.bPts[(s + j) * 2 + 1] - z0) * k;
+          if (j) g.lineTo(X, Z); else g.moveTo(X, Z);
+        }
+        g.closePath();
+        g.fill();
+      }
     }
     g.fillStyle = '#26482f';
     for (const p of w.parks) {
@@ -245,5 +327,14 @@ export async function buildManhattanCity(
   progress: (s: string, f: number) => void
 ): Promise<ManhattanCity> {
   const w = await loadWorld(progress);
-  return new ManhattanCity(w, progress);
+  const city = legacyCityRequested()
+    ? new ManhattanCity(w, progress)
+    : new ManhattanCity(w, progress, await loadCityModel(progress));
+  if (siteCityEnabled()) {
+    const base = import.meta.env.BASE_URL || '/';
+    await city.loadObstacles(`${base}models/site-obstacles.bin`, progress);
+  } else {
+    await city.warmUp(progress);
+  }
+  return city;
 }

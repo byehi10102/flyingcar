@@ -1,0 +1,1 @@
+import{Kn as e,l as t}from"./index-CO8NRnMx.js";async function n(n,r=new e){return r.image=await t(n),r.needsUpdate=!0,r}export{n as t};

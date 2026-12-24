@@ -160,13 +160,24 @@ const cornerOut = finish(buildRoadChunk(corner, ...chunkCoord(30, 0), true));
 assert.ok(cornerOut.marks.n > 0, 'curved highway has painted lane and edge markings');
 assert.equal(cornerOut.barriers.length, 0, 'surface highways have no concrete barriers');
 assert.equal(cornerOut.curbs.n, 0, 'surface highway barriers are replaced by lines, not sidewalk slabs');
+const boulevard = new RoadNet(fixture([{ cls: 2, pts: [0, 0, 60, 0], lanes: 4 }]));
+const boulevardOut = finish(buildRoadChunk(boulevard, ...chunkCoord(30, 0), true));
+assert.ok(boulevardOut.curbs.n > 0, 'surface trunk boulevards have physical curbs covering their terrain mask');
+assert.equal(boulevardOut.barriers.length, 0, 'boulevard curbs are not freeway crash barriers');
+const boulevardCrossing = new RoadNet(fixture([
+  { cls: 2, pts: [-80, 0, 0, 0, 80, 0], lanes: 4 },
+  { cls: 6, pts: [0, -80, 0, 0, 0, 80], lanes: 2 },
+]));
+const crossingOut = finish(buildRoadChunk(boulevardCrossing, ...chunkCoord(20, 0), true));
+assert.ok(crossingOut.marks.pos.some((value, i) => i % 3 === 0 && value > 8 && value < 18 && Math.abs(crossingOut.marks.pos[i + 2]) < 1),
+  'crosswalk stripes cross the surface boulevard at a real junction');
 const bridgeCorner = new RoadNet(fixture([{ pts: [0, 0, 30, 0, 60, 15], flags: 5, layer: 1 }]));
 assert.ok(finish(buildRoadChunk(bridgeCorner, ...chunkCoord(30, 0), true)).barriers.length > 0, 'bridges retain safety barriers');
 for (const value of [...cornerOut.road.pos, ...cornerOut.marks.pos, ...cornerOut.barriers]) assert.ok(Number.isFinite(value), 'geometry is finite');
 
 const world = await loadWorld(() => {});
 const net = new RoadNet(world);
-for (const r of [2168, 5545, 15536]) assert.equal(world.rCls[r], 10, `isolated waterfront loop ${r} is not an extra car-road branch`);
+for (const r of [2168, 5555, 15603]) assert.equal(world.rCls[r], 10, `isolated waterfront loop ${r} is not an extra car-road branch`);
 assert.equal(world.rCls[1031], 7, 'South Street service loop retains access to its connecting service road');
 const fdrFrontage = Array.from({ length: world.nR }, (_, r) => r).find(r => world.names[world.rName[r] - 1] === 'FDR Drive' && Math.hypot(world.rPts[world.rStart[r] * 2] - 1010, world.rPts[world.rStart[r] * 2 + 1] - 3754.8) < 1);
 assert.notEqual(fdrFrontage, undefined, 'FDR frontage approach exists');
@@ -178,6 +189,21 @@ const fifthAt53rd = Array.from({ length: world.nR }, (_, r) => r).find(r =>
 assert.notEqual(fifthAt53rd, undefined, 'Fifth Avenue 53rd-54th segment exists');
 assert.equal(world.rFlags[fifthAt53rd] & 1, 0, 'Fifth Avenue at (839,-307) is two-way');
 assert.equal(world.rLanes[fifthAt53rd], 4, 'two-way Fifth Avenue retains four lanes');
+for (const [x, z] of [[-742, -1360], [-715, -1440]]) {
+  const avenue = Array.from({ length: world.nR }, (_, r) => r).find(r => world.names[world.rName[r] - 1] === '12th Avenue' &&
+    Array.from({ length: world.rN[r] }, (_, k) => world.rStart[r] + k).some(p => Math.hypot(world.rPts[p * 2] - x, world.rPts[p * 2 + 1] - z) < 30));
+  assert.notEqual(avenue, undefined, '12th Avenue boulevard carriageway is present');
+  assert.equal(world.rCls[avenue], 2, 'short 12th Avenue carriageways keep boulevard classification');
+  assert.equal(world.rLanes[avenue], 4, '12th Avenue carriageways keep consistent four-lane width');
+}
+const terminalMerge = Array.from({ length: world.nR }, (_, r) => r).find(r => {
+  const s = world.rStart[r], end = s + world.rN[r] - 1;
+  return world.rCls[r] === 1 && !world.rName[r] && world.rLayer[r] === 0 &&
+    Math.hypot(world.rPts[s * 2] + 803.5, world.rPts[s * 2 + 1] + 1315.8) < 1 &&
+    Math.hypot(world.rPts[end * 2] + 809.4, world.rPts[end * 2 + 1] + 1298.2) < 1;
+});
+assert.notEqual(terminalMerge, undefined, 'West 55th terminal merge ramp is preserved');
+assert.equal(world.rLanes[terminalMerge], 1, 'short terminal merge ramp tapers as one lane into Route 9A');
 assert.ok([...net.junctions.values()].some(j => Math.hypot(j.x + 998, j.z - 101) < 3 && !j.isMerge), 'West 38th / 10th Avenue remains a shared at-grade junction');
 const east17th = Array.from({ length: world.nR }, (_, r) => r).find(r => world.names[world.rName[r] - 1] === 'East 17th Street' && Math.hypot(world.rPts[world.rStart[r] * 2] - 367, world.rPts[world.rStart[r] * 2 + 1] - 2747.5) < 1);
 assert.notEqual(east17th, undefined, 'East 17th Street through 2nd Avenue exists');
@@ -234,6 +260,7 @@ assert.ok(offRoadMeshSamples > 0, 'off-road mesh/physics correspondence is exerc
 // its deck happens to be a few centimetres closer to the current chassis height.
 const east40AtPark = net.surface(588.25, 796.5, 22);
 assert.equal(world.names[world.rName[east40AtPark.road] - 1], 'East 40th Street', 'crossing surface stays on the nearest street');
+assert.equal(net.surface(546, 856, 22).road, -1, 'Park Avenue Tunnel coordinate resolves to the pedestrian apron, not a drivable bore');
 const east40Start = world.rStart[east40AtPark.road] + east40AtPark.seg;
 const east40Ax = world.rPts[east40Start * 2], east40Az = world.rPts[east40Start * 2 + 1];
 const east40Bx = world.rPts[(east40Start + 1) * 2], east40Bz = world.rPts[(east40Start + 1) * 2 + 1];
@@ -266,14 +293,14 @@ function barriersAt(x, z, y) {
   }
   return count;
 }
-for (const [x, z] of [[589, 797], [1254, 1128], [1245, 1149], [1005, 1323], [1275, 1387], [1051, 2088], [1080, 2012], [893, 2396], [1065, 3062], [802, 4818]]) {
+for (const [x, z] of [[589, 797], [834, 1416], [1254, 1128], [1245, 1149], [1005, 1323], [1275, 1387], [1051, 2088], [1080, 2012], [893, 2396], [1065, 3062], [802, 4818]]) {
   chunkAt(x, z);
   const s = net.surface(x, z, 800);
   assert.ok(s.road >= 0, `reported coordinate ${x},${z} remains drivable`);
   if (!(world.rFlags[s.road] & 4)) assert.equal(barriersAt(x, z, s.y), 0, `no concrete barrier traps the car at ${x},${z}`);
 }
 let clearSamples = 0;
-for (const r of [5483, 6145, 6440, 6131, 7195, 5405, 6471, 5394]) {
+for (const r of [5492, 6181, 6488, 6167, 7262, 5407, 6519, 5396]) {
   const s = world.rStart[r];
   for (let i = 0; i < world.rN[r] - 1; i++) {
     const x = (world.rPts[(s + i) * 2] + world.rPts[(s + i + 1) * 2]) / 2;
@@ -303,7 +330,7 @@ for (const tw of net.twoWayNode.values()) {
 assert.ok(ringJoins > 100, 'audit covers the perimeter network');
 
 // Opposing West Side decks used to overlap, hiding the median and painting through lanes.
-const west = 9945, opposite = 9967, wp = world.rStart[west] + (world.rN[west] >> 1);
+const west = 10012, opposite = 10034, wp = world.rStart[west] + (world.rN[west] >> 1);
 const wx = world.rPts[wp * 2], wz = world.rPts[wp * 2 + 1];
 let separation = Infinity;
 for (let i = 0; i < world.rN[opposite] - 1; i++) {
@@ -314,45 +341,42 @@ for (let i = 0; i < world.rN[opposite] - 1; i++) {
 }
 assert.ok(net.half[west] + net.half[opposite] < separation, 'opposing West Side carriageways leave room for a median');
 
-for (const name of ['FDR Drive', 'Queens–Midtown Tunnel']) {
-  let deep = 0;
-  for (let r = 0; r < world.nR; r++) {
-    if (!(world.rFlags[r] & 8) || world.names[world.rName[r] - 1] !== name) continue;
-    const s = world.rStart[r], n = world.rN[r];
-    for (let i = 0; i < n; i++) if (net.tunnelDepth[s + i] >= 6) deep++;
-    if (net.arc[s + n - 1] > 120) assert.ok(net.tunnelDepth.slice(s, s + n).some(d => d >= 6), `${name} has a proper underground bore, not one continuous portal ramp`);
-  }
-  assert.ok(deep > 0, `${name} tunnel has below-ground samples`);
+for (let r = 0; r < world.nR; r++) {
+  if (world.rCls[r] > 7) continue;
+  assert.equal(world.rFlags[r] & 8, 0, `road ${r} has no tunnel bore`);
+  assert.ok(world.rLayer[r] >= 0, `road ${r} has no underground layer`);
+  if (world.names[world.rName[r] - 1] === 'Park Avenue') assert.equal(world.rFlags[r] & 12, 0, 'Park Avenue is a surface street');
 }
 
 const tunnel = new RoadNet(fixture([{ pts: [0, 0, 30, 0, 60, 0], flags: 9, layer: -1 }]));
 const tunnelOut = finish(buildRoadChunk(tunnel, ...chunkCoord(30, 0), true));
-assert.equal(tunnelOut.barriers.length, 0, 'bored tunnels do not add above-ground barrier colliders');
-for (let i = 1; i < tunnelOut.struct.pos.length; i += 3) assert.ok(tunnelOut.struct.pos[i] < demAt(tunnel.w, 30, 0), 'tunnel walls and ceiling stay below street level');
+assert.equal(tunnelOut.barriers.length, 0, 'former inland tunnels are surface streets');
+assert.equal(tunnelOut.struct.n, 0, 'former inland tunnels have no walls or ceiling');
+assert.ok(tunnel.tunnelDepth.every(depth => depth === 0), 'former tunnel depths are zero');
 
 assert.ok(world.rCls.some(cls => cls === 10), 'redundant bicycle spurs are still excluded from car roads');
 assert.equal([986, 1026].filter(r => net.isDrawn(r)).length, 1, 'one outbound Williamsburg deck, not overlapping copies');
 assert.equal([473, 581].filter(r => net.isDrawn(r)).length, 1, 'one inbound Williamsburg deck, not overlapping copies');
-for (const r of [15782, 15786, 15829, 15830, 15840, 16007, 15827, 15828, 16407, 5602, 5603, 8503, 7749, 16628]) {
+for (const r of [15849, 15853, 15896, 15897, 15907, 16074, 15894, 15895, 16474, 5613, 5614, 8570, 7816, 16695]) {
   assert.equal(net.isDrawn(r), false, `duplicate stacked bridge way ${r} is removed`);
 }
-assert.ok(net.isDrawn(16629), 'Henry Hudson keeps one complete bridge span');
-assert.equal(world.rFlags[16629] & 1, 0, 'Henry Hudson single deck carries both directions');
-assert.equal(world.rLanes[16629], 6, 'Henry Hudson preserves three lanes in each direction');
-const hudsonWalk = world.rStart[16817] + Math.floor(world.rN[16817] / 3);
+assert.ok(net.isDrawn(16696), 'Henry Hudson keeps one complete bridge span');
+assert.equal(world.rFlags[16696] & 1, 0, 'Henry Hudson single deck carries both directions');
+assert.equal(world.rLanes[16696], 6, 'Henry Hudson preserves three lanes in each direction');
+const hudsonWalk = world.rStart[16884] + Math.floor(world.rN[16884] / 3);
 const walkX = world.rPts[hudsonWalk * 2], walkZ = world.rPts[hudsonWalk * 2 + 1];
 let walkDistance = Infinity, adjacentDeck = 0;
-for (let i = 0; i + 1 < world.rN[16629]; i++) {
-  const p = world.rStart[16629] + i, ax = world.rPts[p * 2], az = world.rPts[p * 2 + 1];
+for (let i = 0; i + 1 < world.rN[16696]; i++) {
+  const p = world.rStart[16696] + i, ax = world.rPts[p * 2], az = world.rPts[p * 2 + 1];
   const dx = world.rPts[(p + 1) * 2] - ax, dz = world.rPts[(p + 1) * 2 + 1] - az;
   const t = Math.max(0, Math.min(1, ((walkX - ax) * dx + (walkZ - az) * dz) / (dx * dx + dz * dz)));
   const distance = Math.hypot(walkX - ax - t * dx, walkZ - az - t * dz);
-  if (distance < walkDistance) { walkDistance = distance; adjacentDeck = net.deckAt(16629, i, t, walkX, walkZ); }
+  if (distance < walkDistance) { walkDistance = distance; adjacentDeck = net.deckAt(16696, i, t, walkX, walkZ); }
 }
 assert.ok(walkDistance < 14, 'walkway regression samples the shared bridge span');
 close(net.y[hudsonWalk], adjacentDeck + SIDEWALK, 'bridge walkway follows the road deck rather than the riverbed');
 let bridgeSamples = 0;
-for (const r of [4232, 4487, 3647, 3679, 6472, 5394, 1026, 473, 474, 984]) {
+for (const r of [4232, 4487, 3647, 3679, 6520, 5396, 1026, 473, 474, 984]) {
   const s = world.rStart[r], n = world.rN[r];
   for (let k = 1; k < n; k++) {
     const grade = (net.y[s + k] - net.y[s + k - 1]) / (net.arc[s + k] - net.arc[s + k - 1]);
@@ -370,7 +394,7 @@ for (const r of [4232, 4487, 3647, 3679, 6472, 5394, 1026, 473, 474, 984]) {
     bridgeSamples++;
   }
 }
-for (const r of [6472, 3647, 3679]) {
+for (const r of [6520, 3647, 3679]) {
   const s = world.rStart[r];
   for (const p of [s, s + world.rN[r] - 1]) {
     const x = world.rPts[p * 2], z = world.rPts[p * 2 + 1];

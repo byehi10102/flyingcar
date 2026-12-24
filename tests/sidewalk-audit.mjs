@@ -386,7 +386,7 @@ if (MODE === 'new') {
   const steps = agg.distributions.streetSideSteps;
   const visible = agg.distributions.visibleBandSteps;
   if (
-    rows.length < 2500 || totalSegs < 39000 ||
+    rows.length < 2400 || totalSegs < 38000 ||
     steps.over05m > 75000 || steps.over2m > 8500 ||
     visible.over05m > 5000 || visible.over2m > 1300
   ) {

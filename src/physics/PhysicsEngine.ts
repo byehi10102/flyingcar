@@ -9,7 +9,7 @@ import {
 } from '../types/game';
 import { PropCollider } from '../manhattan/world/props';
 import { SupercarModel } from '../vehicle/SupercarModel';
-import { CityWorld } from '../world/CityBuilder';
+import { CityWorld } from '../world/CityWorld';
 
 export interface InputState {
   w: boolean;
@@ -493,7 +493,7 @@ export class PhysicsEngine {
           this.position.z,
           this.heading
         );
-        if (postPlane.centerType === 'WATER' && this.position.y <= 0.25) {
+        if (postPlane.centerType === 'WATER' && this.position.y <= this.world.waterY + 0.65) {
           this.startOceanSinking();
         } else if (this.position.y < postPlane.minSafeY) {
           this.position.y = postPlane.minSafeY;
@@ -531,7 +531,7 @@ export class PhysicsEngine {
     this.currentSurfaceType = preSurf.type;
 
     // Immediate ocean submersion if on water at water level
-    if (preSurf.type === 'WATER' && this.position.y <= 0.35) {
+    if (preSurf.type === 'WATER' && this.position.y <= this.world.waterY + 0.75) {
       this.startOceanSinking();
       return;
     }
@@ -633,7 +633,7 @@ export class PhysicsEngine {
 
     // Check if we drove off a shoreline / bulkhead into the river or off a bridge/cliff
     if (plane.centerType === 'WATER') {
-      if (prevY <= 0.35) {
+      if (prevY <= this.world.waterY + 0.75) {
         this.startOceanSinking();
       } else {
         this.isGrounded = false;
@@ -822,7 +822,7 @@ export class PhysicsEngine {
     );
     this.currentSurfaceHeight = postPlane.centerHeight;
 
-    if (postPlane.centerType === 'WATER' && this.position.y <= 0.08) {
+    if (postPlane.centerType === 'WATER' && this.position.y <= this.world.waterY + 0.48) {
       this.currentSurfaceType = 'WATER';
       this.startOceanSinking();
       return;

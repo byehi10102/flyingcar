@@ -202,15 +202,17 @@ export function makeAsphaltMaterial(): THREE.MeshStandardMaterial {
 
 export function makeMarkingMaterial(): THREE.MeshStandardMaterial {
   const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.75, metalness: 0.0, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 });
-  m.customProgramCacheKey = () => 'mark-v2';
+  m.customProgramCacheKey = () => 'mark-v3';
   m.onBeforeCompile = (sh) => {
-    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vWPos;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvWPos=(modelMatrix*vec4(position,1.0)).xyz;');
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 vMarkUv;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvMarkUv=uv;');
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', `#include <common>\nvarying vec3 vWPos;\n${NOISE_GLSL}`)
+      .replace('#include <common>', '#include <common>\nvarying vec2 vMarkUv;')
       .replace('#include <color_fragment>', `#include <color_fragment>
-        { vec2 p = vWPos.xz; float w = vnoise(p*0.35)*0.67 + vnoise(p*0.71)*0.33; float chip = vnoise(p*9.0);
-          float wear = smoothstep(0.30, 0.62, w) * (0.75 + 0.25*chip);
-          diffuseColor.rgb *= mix(0.55, 1.0, wear); }`);
+        if (vColor.r > 0.9 && vColor.g > 0.65 && vColor.b < 0.05) {
+          vec2 cell = fract(vMarkUv / 0.06) - 0.5;
+          float dome = 1.0 - smoothstep(0.21, 0.28, length(cell));
+          diffuseColor.rgb *= mix(0.82, 1.1, dome);
+        }`);
   };
   return m;
 }
@@ -416,7 +418,6 @@ export function makeCurbMaterial(): THREE.MeshStandardMaterial {
             concrete = mix(concrete, vec3(0.53, 0.52, 0.50) * (0.94 + 0.10*vnoise(p*3.2)), lip * 0.65 * fade);
             diffuseColor.rgb = concrete;
           } else {
-            // Clean architectural NYC granite vertical curb riser / highway Jersey barrier
             float gr = 0.92 + 0.16 * vnoise(p * 2.8) * fade;
             diffuseColor.rgb *= gr;
           }

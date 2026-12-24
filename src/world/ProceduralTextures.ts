@@ -391,8 +391,11 @@ function createCarbonFiberTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+let cachedWorldTextures: WorldTextureSet | null = null;
+
 export function generateWorldTextures(): WorldTextureSet {
-  return {
+  if (cachedWorldTextures) return cachedWorldTextures;
+  cachedWorldTextures = {
     envMap: createEnvCubeTexture(),
     glassTowerBlue: createSkyscraperGlassTexture('#1b3b5c', '#102133', '#4682b4', '#26537d', 8, 18),
     glassTowerDark: createSkyscraperGlassTexture('#141c24', '#0b0f14', '#2a3b4c', '#1c2836', 10, 20),
@@ -406,4 +409,5 @@ export function generateWorldTextures(): WorldTextureSet {
     grassPark: createGrassTexture(),
     carbonFiber: createCarbonFiberTexture(),
   };
+  return cachedWorldTextures;
 }
