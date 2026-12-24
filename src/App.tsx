@@ -12,7 +12,7 @@ import { generateWorldTextures } from './world/ProceduralTextures';
 import { LoadingCar3D } from './components/LoadingCar3D';
 import { CitySelect } from './components/CitySelect';
 import { CityId, cityFromQuery } from './cities';
-import { siteCityEnabled, SITE_FRAME_PATH } from './world/siteCity';
+import { siteCityEnabled, setShoreProbe, SITE_FRAME_PATH } from './world/siteCity';
 import { loadSanFranciscoCity, SF_FRAME_PATH, SfSiteWindow } from './world/SanFranciscoCity';
 import { loadTorontoCity, TOR_FRAME_PATH, TorontoSiteWindow } from './world/TorontoCity';
 import { gameToLocal } from './manhattan/world/siteCoords';
@@ -220,6 +220,12 @@ export function App() {
           const siteWin = siteFrameRef.current?.contentWindow as
             | (SfSiteWindow & {
                 __extCam?: unknown;
+                __shoreHooked?: boolean;
+                __siteCtx?: {
+                  world?: {
+                    footing?: (x: number, z: number, y: number, out: { y: number; nx: number; ny: number; nz: number; kind: string }) => unknown;
+                  };
+                };
                 scoot?: {
                   ctx?: {
                     cameraman?: (dt: number, c: { camera: THREE.PerspectiveCamera }) => void;
@@ -231,6 +237,18 @@ export function App() {
           if (!siteWin) return;
           const isSf = cityId === 'sf';
           const isToronto = cityId === 'toronto';
+          if (cityId === 'manhattan') {
+            const world = siteWin.__siteCtx?.world;
+            if (world?.footing && !siteWin.__shoreHooked) {
+              siteWin.__shoreHooked = true;
+              const out = { y: 0, nx: 0, ny: 1, nz: 0, kind: '' };
+              setShoreProbe((lx, lz) => {
+                out.kind = '';
+                world.footing!(lx, lz, 120, out);
+                return { water: out.kind === 'water', y: out.y };
+              });
+            }
+          }
           if (isToronto) {
             camera.getWorldDirection(camDir);
             siteWin.__extCam = {
@@ -808,6 +826,7 @@ export function App() {
     void init();
     return () => {
       disposed = true;
+      setShoreProbe(null);
       cleanup?.();
     };
   }, [cityId, WORLD_BUILD_REV]);

@@ -1,8 +1,8 @@
 # AERO-V12 — Open-World 3D Flying Supercar
 
-A browser-based open-world driving/flight sandbox: one black Lamborghini-style supercar with
-mechanically unfolding wings, a dense NYC-inspired city built from instanced geometry, and a
-single-file production build.
+A browser-based open-world driving/flight sandbox: one red Aurelia V12 Stradale hypercar with
+mechanically unfolding wings, a dense city built from real map data, and a single-file
+production build.
 
 Built with React 19 + Three.js + Vite.
 
@@ -59,6 +59,21 @@ are extracted from BikeNYC's packs + tree census into `public/models/site-obstac
 collision; anything sitting inside or within 0.9 m of the carriageway is skipped so raw site points never
 become invisible bumps. A soft contact shadow grounds the car in embedded mode, and the loading bar is
 driven by the site's real asset/tile/system progress instead of a fixed 99%.
+
+BikeNYC also models the cities around Manhattan (Jersey City, Hoboken, Brooklyn, Queens, the Bronx,
+Staten Island) as its low-detail "shore" land and buildings; the game's OSM dataset only covers
+Manhattan. When the OSM land mask has no land at the car's position, `ManhattanCity` asks the running
+BikeNYC engine (`world.footing`, via the same-origin iframe) whether that spot is land or water and
+uses its ground height — so the car can land and drive there and the site's shore city is visible
+around it. Water still behaves as water. The minimap stays Manhattan-only.
+
+## Player car
+The car is the **Aurelia V12 Stradale** from the user-supplied `aurelia-hypercar-3d.html`, ported into
+`src/vehicle/aureliaCar.js` (same procedural geometry, canvas textures, paint/clearcoat, doors, lights
+and four-stage wing rig). `src/vehicle/SupercarModel.ts` wraps it in the hierarchy the physics engine
+expects: steerable/spinning wheels, crumpling body shells, door/wheel damage, the scorched core shown on
+explosion, and the wing status names the HUD reads. The old decorative brake/thruster lights are
+replaced by the Aurelia's own light system.
 
 ### San Francisco
 The San Francisco world is the actual city renderer from https://ridearoundsf.com/, mirrored under
@@ -128,6 +143,7 @@ wings, keep the descent gentle, and touch down under ~185 MPH.
 - `docs/toronto-rea-findings.md` — REA notes on Toronto's model, weather, time-of-day and NPC logic
 - `src/world/CityBuilder.ts` — legacy city generation, colliders, elevated surfaces
 - `src/world/ProceduralTextures.ts` — all canvas-drawn textures and the environment cubemap
-- `src/vehicle/SupercarModel.ts` — car geometry and the staged wing transformation
+- `src/vehicle/SupercarModel.ts` — player car wrapper (wheels, crumple, damage, wings, explosion core)
+- `src/vehicle/aureliaCar.js` — Aurelia V12 Stradale model ported from `aurelia-hypercar-3d.html`
 - `src/components/LoadingCar3D.tsx` — 2D SVG/CSS loading screen
 - `src/components/SupercarAvionicsHud.tsx` — HUD

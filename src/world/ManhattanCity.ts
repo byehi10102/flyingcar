@@ -1,13 +1,13 @@
 import * as THREE from 'three';
 import { TelemetryData } from '../types/game';
-import { WorldData, loadWorld, landAt } from '../manhattan/world/data';
+import { WorldData, loadWorld, landAt, xzToLonLat } from '../manhattan/world/data';
 import { World, ApproachSignalState } from '../manhattan/world/world';
 import { PropCollider } from '../manhattan/world/props';
 import { G } from '../manhattan/world/materials';
 import { hoodAt } from '../manhattan/world/hoods';
 import { CityModel, loadCityModel, legacyCityRequested } from '../manhattan/world/cityModel';
 import { localToGame, SITE_RIDER_SPAWN } from '../manhattan/world/siteCoords';
-import { siteCityEnabled } from './siteCity';
+import { siteCityEnabled, shoreAt } from './siteCity';
 import { SiteObstacles, loadSiteObstacles } from '../manhattan/world/siteObstacles';
 import { SIDEWALK } from '../manhattan/world/roads';
 import { CityWorld, GroundInfo, MinimapData } from './CityWorld';
@@ -25,6 +25,7 @@ export class ManhattanCity implements CityWorld {
   public readonly minimap: MinimapData;
   private readonly embedded = siteCityEnabled();
   private obstacles: SiteObstacles | null = null;
+  private shoreCell: [number, number, { water: boolean; y: number } | null] | null = null;
 
   constructor(private readonly w: WorldData, progress: (s: string, f: number) => void, private readonly model?: CityModel) {
     // World streams chunk groups into whatever Object3D it is given.
@@ -77,12 +78,37 @@ export class ManhattanCity implements CityWorld {
     }
   }
 
+  /** Ground outside the OSM land mask (the shore cities around Manhattan), cached per 2 m cell. */
+  private shoreInfo(x: number, z: number): { water: boolean; y: number } | null {
+    if (!this.embedded) return null;
+    const kx = Math.round(x / 2), kz = Math.round(z / 2);
+    if (this.shoreCell && this.shoreCell[0] === kx && this.shoreCell[1] === kz) return this.shoreCell[2];
+    const info = shoreAt(x, z);
+    this.shoreCell = [kx, kz, info];
+    return info;
+  }
+
   public isWaterAt(x: number, z: number): boolean {
-    return !landAt(this.w, x, z);
+    if (landAt(this.w, x, z)) return false;
+    const shore = this.shoreInfo(x, z);
+    return !shore || shore.water;
+  }
+
+  /** Name for a shore city outside the OSM dataset, approximated from real geography. */
+  private shoreDistrictName(x: number, z: number): string {
+    const [lon, lat] = xzToLonLat(x, z);
+    if (lat < 40.655) return 'STATEN ISLAND';
+    if (lon < -74.015) {
+      if (lat < 40.74) return 'JERSEY CITY — HUDSON WATERFRONT';
+      return lat < 40.765 ? 'HOBOKEN — HUDSON WATERFRONT' : 'WEEHAWKEN / UNION CITY — HUDSON PALISADES';
+    }
+    if (lat > 40.8) return 'THE BRONX';
+    return lat < 40.735 ? 'BROOKLYN' : 'QUEENS';
   }
 
   public getDistrictName(x: number, z: number): string {
     if (this.isWaterAt(x, z)) return 'NEW YORK CITY WATERWAYS';
+    if (!landAt(this.w, x, z)) return this.shoreDistrictName(x, z);
     const hood = hoodAt(x, z).name.toUpperCase();
     const street = this.inner.net.nearestRoadName(x, z);
     return street ? `${hood} — ${street.toUpperCase()}` : hood;
@@ -102,11 +128,15 @@ export class ManhattanCity implements CityWorld {
         layer > 0 ? 'BRIDGE' : layer < 0 ? 'TUNNEL' : cls <= 2 ? 'HIGHWAY' : 'ROAD';
       return { height: s.y, type };
     }
-    if (this.isWaterAt(x, z)) return { height: this.waterY, type: 'WATER' };
-    // The embedded BikeNYC roads are wider/flatter than the old road dataset. Removing the
-    // old 0.22 m sidewalk lip here stops the physics from tripping over invisible curbs at
-    // the old carriageway edge while the visible site road is still flat asphalt.
-    return { height: s.y - (this.embedded ? SIDEWALK : 0), type: 'ROAD' };
+    if (landAt(this.w, x, z)) {
+      // The embedded BikeNYC roads are wider/flatter than the old road dataset. Removing the
+      // old 0.22 m sidewalk lip here stops the physics from tripping over invisible curbs at
+      // the old carriageway edge while the visible site road is still flat asphalt.
+      return { height: s.y - (this.embedded ? SIDEWALK : 0), type: 'ROAD' };
+    }
+    const shore = this.shoreInfo(x, z);
+    if (shore && !shore.water) return { height: shore.y, type: 'ROAD' };
+    return { height: this.waterY, type: 'WATER' };
   }
 
   public roofAt(x: number, z: number, ceilingY: number): number {
