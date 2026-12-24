@@ -12,8 +12,9 @@ import { generateWorldTextures } from './world/ProceduralTextures';
 import { LoadingCar3D } from './components/LoadingCar3D';
 import { CitySelect } from './components/CitySelect';
 import { CityId, cityFromQuery } from './cities';
-import { siteCityEnabled, SITE_FRAME_PATH } from './world/siteCity';
+import { siteCityEnabled, setShoreProbe, SITE_FRAME_PATH } from './world/siteCity';
 import { loadSanFranciscoCity, SF_FRAME_PATH, SfSiteWindow } from './world/SanFranciscoCity';
+import { loadTorontoCity, TOR_FRAME_PATH, TorontoSiteWindow } from './world/TorontoCity';
 import { gameToLocal } from './manhattan/world/siteCoords';
 
 const INITIAL_TELEMETRY: TelemetryData = {
@@ -87,7 +88,7 @@ export function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const siteFrameRef = useRef<HTMLIFrameElement | null>(null);
   const [cityId, setCityId] = useState<CityId | null>(() => cityFromQuery());
-  const siteCity = cityId === null ? false : cityId === 'sf' ? true : siteCityEnabled();
+  const siteCity = cityId === null ? false : cityId === 'sf' || cityId === 'toronto' ? true : siteCityEnabled();
   const physicsRef = useRef<PhysicsEngine | null>(null);
   const touchInputRef = useRef<InputState>({
     w: false,
@@ -107,7 +108,12 @@ export function App() {
     const initial = cityFromQuery();
     if (!initial) return null;
     return {
-      text: initial === 'sf' ? 'Preparing San Francisco model' : 'Preparing real Manhattan dataset',
+      text:
+        initial === 'sf'
+          ? 'Preparing San Francisco model'
+          : initial === 'toronto'
+            ? 'Preparing Toronto model'
+            : 'Preparing real Manhattan dataset',
       fraction: 0,
     };
   });
@@ -115,7 +121,12 @@ export function App() {
   const handleSelectCity = useCallback((id: CityId) => {
     setMinimap(null);
     setLoading({
-      text: id === 'sf' ? 'Preparing San Francisco model' : 'Preparing real Manhattan dataset',
+      text:
+        id === 'sf'
+          ? 'Preparing San Francisco model'
+          : id === 'toronto'
+            ? 'Preparing Toronto model'
+            : 'Preparing real Manhattan dataset',
       fraction: 0,
     });
     setCityId(id);
@@ -203,11 +214,18 @@ export function App() {
 
         // The city renderer runs in the same-origin iframe beneath this canvas.
         // Feed it our camera pose in its world frame so the city streams around the car.
+        const camDir = new THREE.Vector3();
         const syncSiteCamera = () => {
           if (!siteCity) return;
           const siteWin = siteFrameRef.current?.contentWindow as
             | (SfSiteWindow & {
                 __extCam?: unknown;
+                __shoreHooked?: boolean;
+                __siteCtx?: {
+                  world?: {
+                    footing?: (x: number, z: number, y: number, out: { y: number; nx: number; ny: number; nz: number; kind: string }) => unknown;
+                  };
+                };
                 scoot?: {
                   ctx?: {
                     cameraman?: (dt: number, c: { camera: THREE.PerspectiveCamera }) => void;
@@ -218,6 +236,30 @@ export function App() {
             | null;
           if (!siteWin) return;
           const isSf = cityId === 'sf';
+          const isToronto = cityId === 'toronto';
+          if (cityId === 'manhattan') {
+            const world = siteWin.__siteCtx?.world;
+            if (world?.footing && !siteWin.__shoreHooked) {
+              siteWin.__shoreHooked = true;
+              const out = { y: 0, nx: 0, ny: 1, nz: 0, kind: '' };
+              setShoreProbe((lx, lz) => {
+                out.kind = '';
+                world.footing!(lx, lz, 120, out);
+                return { water: out.kind === 'water', y: out.y };
+              });
+            }
+          }
+          if (isToronto) {
+            camera.getWorldDirection(camDir);
+            siteWin.__extCam = {
+              x: camera.position.x,
+              y: camera.position.y,
+              z: camera.position.z,
+              yaw: Math.atan2(-camDir.x, -camDir.z),
+              pitch: Math.asin(Math.max(-1, Math.min(1, camDir.y))),
+            };
+            return;
+          }
           const [lx, lz] = isSf
             ? [camera.position.x, camera.position.z]
             : gameToLocal(camera.position.x, camera.position.z);
@@ -346,7 +388,7 @@ export function App() {
           manhattan = m;
           if (!siteCity) scene.add(m.group);
           cityWorld = m;
-        } else {
+        } else if (cityId === 'sf') {
           const sfWin = siteFrameRef.current?.contentWindow as unknown as SfSiteWindow | null;
           if (!sfWin) throw new Error('San Francisco city frame unavailable');
           if (!disposed) setLoading({ text: 'Starting San Francisco city engine', fraction: 0.1 });
@@ -363,6 +405,23 @@ export function App() {
             return;
           }
           cityWorld = sf;
+        } else {
+          const torWin = siteFrameRef.current?.contentWindow as unknown as TorontoSiteWindow | null;
+          if (!torWin) throw new Error('Toronto city frame unavailable');
+          if (!disposed) setLoading({ text: 'Starting Toronto city engine', fraction: 0.05 });
+          const tor = await loadTorontoCity(
+            torWin,
+            (text, fraction) => {
+              if (!disposed) setLoading({ text, fraction: Math.min(0.9, fraction * 0.9) });
+            },
+            () => disposed
+          );
+          if (disposed || !tor) {
+            if (!disposed) throw new Error('Toronto city failed to load');
+            renderer.dispose();
+            return;
+          }
+          cityWorld = tor;
         }
 
         const textures = generateWorldTextures();
@@ -407,7 +466,7 @@ export function App() {
         // Without this the first explosion relinks every city material and freezes
         // the frame for ~1.7s on some drivers.
         scene.add(physics.explosionLight);
-        if (!disposed) setLoading({ text: 'Compiling street shaders', fraction: cityId === 'sf' ? 0.94 : 0.58 });
+        if (!disposed) setLoading({ text: 'Compiling street shaders', fraction: cityId === 'manhattan' ? 0.58 : 0.94 });
         await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
         // Cap the wait so a driver that never reports shader completion cannot strand the loader.
         await Promise.race([
@@ -728,9 +787,9 @@ export function App() {
 
           renderer.render(scene, camera);
 
-          // Throttle React HUD state updates to ~20 Hz for ultra-smooth 60fps rendering
+          // Throttle React HUD state updates to ~10 Hz for ultra-smooth 60fps rendering
           hudUpdateTimer += rawDt;
-          if (hudUpdateTimer >= 0.05) {
+          if (hudUpdateTimer >= 0.1) {
             hudUpdateTimer = 0;
             setTelemetry(latestTelemetry);
           }
@@ -767,6 +826,7 @@ export function App() {
     void init();
     return () => {
       disposed = true;
+      setShoreProbe(null);
       cleanup?.();
     };
   }, [cityId, WORLD_BUILD_REV]);
@@ -779,8 +839,10 @@ export function App() {
       {siteCity && (
         <iframe
           ref={siteFrameRef}
-          src={`${import.meta.env.BASE_URL || '/'}${cityId === 'sf' ? SF_FRAME_PATH : SITE_FRAME_PATH}`}
-          title={cityId === 'sf' ? 'San Francisco city' : 'BikeNYC city'}
+          src={`${import.meta.env.BASE_URL || '/'}${
+            cityId === 'sf' ? SF_FRAME_PATH : cityId === 'toronto' ? TOR_FRAME_PATH : SITE_FRAME_PATH
+          }`}
+          title={cityId === 'sf' ? 'San Francisco city' : cityId === 'toronto' ? 'Toronto city' : 'BikeNYC city'}
           aria-hidden="true"
           tabIndex={-1}
           className="pointer-events-none absolute inset-0 z-0 h-full w-full border-0"

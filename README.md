@@ -1,8 +1,8 @@
 # AERO-V12 — Open-World 3D Flying Supercar
 
-A browser-based open-world driving/flight sandbox: one black Lamborghini-style supercar with
-mechanically unfolding wings, a dense NYC-inspired city built from instanced geometry, and a
-single-file production build.
+A browser-based open-world driving/flight sandbox: one red Aurelia V12 Stradale hypercar with
+mechanically unfolding wings, a dense city built from real map data, and a single-file
+production build.
 
 Built with React 19 + Three.js + Vite.
 
@@ -26,10 +26,20 @@ npm run preview   # serve the build on http://localhost:4173/
 `dist/index.html` is a single self-contained file — it can be opened directly or dropped on any
 static host.
 
+## Smooth loading
+- The loading bay is a plain 2D SVG/CSS screen (no second WebGL context). Only `transform` and
+  `opacity` animate, so the loading animation keeps moving while the city build keeps the main
+  thread busy.
+- Manhattan's minimap is drawn once and cached in `localStorage` (`minimap-v1-model` for the
+  BikeNYC model, `minimap-v1-legacy` for the legacy city). Later page loads reuse the saved image
+  and bounds instead of redrawing it. Bump the key version if minimap data or colours change.
+- The React HUD state updates at ~10 Hz while the 3D render loop and physics stay at full rate.
+
 ## Cities
-On first load a city picker shows a rendered snapshot of each city model. Click **Manhattan** or
-**San Francisco** to load that world. `?city=manhattan` or `?city=sf` skips the picker for direct links.
-The picker snapshots live in `public/cities/` and are real captures of the two city renderers.
+On first load a city picker shows a rendered snapshot of each city model. Click **Manhattan**,
+**San Francisco** or **Toronto** to load that world. `?city=manhattan`, `?city=sf` or
+`?city=toronto` skips the picker for direct links. The picker snapshots live in `public/cities/` and
+are real captures of the three city renderers.
 
 ### Manhattan
 The city is the actual Manhattan renderer and world packs served by https://bikenyc.netlify.app/, bundled
@@ -50,6 +60,21 @@ collision; anything sitting inside or within 0.9 m of the carriageway is skipped
 become invisible bumps. A soft contact shadow grounds the car in embedded mode, and the loading bar is
 driven by the site's real asset/tile/system progress instead of a fixed 99%.
 
+BikeNYC also models the cities around Manhattan (Jersey City, Hoboken, Brooklyn, Queens, the Bronx,
+Staten Island) as its low-detail "shore" land and buildings; the game's OSM dataset only covers
+Manhattan. When the OSM land mask has no land at the car's position, `ManhattanCity` asks the running
+BikeNYC engine (`world.footing`, via the same-origin iframe) whether that spot is land or water and
+uses its ground height — so the car can land and drive there and the site's shore city is visible
+around it. Water still behaves as water. The minimap stays Manhattan-only.
+
+## Player car
+The car is the **Aurelia V12 Stradale** from the user-supplied `aurelia-hypercar-3d.html`, ported into
+`src/vehicle/aureliaCar.js` (same procedural geometry, canvas textures, paint/clearcoat, doors, lights
+and four-stage wing rig). `src/vehicle/SupercarModel.ts` wraps it in the hierarchy the physics engine
+expects: steerable/spinning wheels, crumpling body shells, door/wheel damage, the scorched core shown on
+explosion, and the wing status names the HUD reads. The old decorative brake/thruster lights are
+replaced by the Aurelia's own light system.
+
 ### San Francisco
 The San Francisco world is the actual city renderer from https://ridearoundsf.com/, mirrored under
 `public/sf/` (all 2,254 streamed world tiles plus its assets). It runs in the embedded iframe with the
@@ -60,14 +85,34 @@ and the supercar, chase camera, wing transformation and HUD work exactly as in M
 SF physics queries the running world engine instead of a duplicate dataset: `groundAt` uses its terrain,
 road-surface and bridge-deck heights (so Nob Hill slopes and the bay work), building collisions use its
 wall/collider index (parked-car colliders removed because that feature is off), and building footprints
-from each loaded tile provide rooftop heights for landing and altitude-aware collision. The new SF
-minimap is generated from the site's road graph and terrain heightmap; district names come from its
-graph (`NOB HILL — CALIFORNIA STREET`). Spawn is on California Street at Nob Hill. The loading bar follows
-the site's real startup and spawn-tile loading, not a fixed timer.
+from each loaded tile provide rooftop heights for landing and altitude-aware collision. All vehicles
+(traffic, parked cars, cable cars and streetcars) are removed; every building, tree and street-furniture
+collider remains solid so the car crashes into anything. The SF minimap is generated from the site's road
+graph and terrain heightmap; district names come from its graph (`NOB HILL — CALIFORNIA STREET`). Spawn is
+on California Street at Nob Hill. Streaming is kept ahead of the car: a wider detailed radius (420 m near /
+1,380 m mid), ahead-of-camera tile prefetch based on velocity, and the loader waits for the wider spawn
+area to settle before clearing.
 
-Note: `dist/index.html` still needs the `dist/bikenyc/`, `dist/sf/`, `dist/models/` and `dist/cities/`
-folders next to it when served. Both embedded city datasets are third-party assets; check their licences
-before redistributing.
+### Toronto
+The Toronto world is the actual WebGPU engine and packed city model from
+https://toronto.formandelement.com/, mirrored under `public/toronto/` (from the engine's embedded asset
+manifest: buildings, streets, terrain, textures, workers and data packs). The original engine renders the
+city underneath our transparent car canvas; a small hook in the mirrored engine feeds our chase camera
+into its fly-camera path. The site HUD/start screen, walking hands, audio, pedestrians and all vehicles
+(cars, buses, trams, bikes, food trucks) are disabled; static city geometry and colliders remain.
+
+Toronto physics uses the engine's live collider: `groundAt` reads its road/plaza/water surface kinds and
+ground heights, collision uses `collider.move` with swept resolution (height-gated by the real building
+footprints/heights), building rooftops come from the 12,377 building parts, and district names come from
+the engine's `street`/`nearby` lookup (`SHERATON CENTRE — QUEEN ST W`). The Toronto minimap is generated
+from the real 1,491-edge street graph plus its sampled land/water/park surface kinds. Spawn is on Queen
+Street West beside City Hall; default view is fixed clear summer afternoon (`hour=14`, `clock=0`).
+Weather, time-of-day and NPC systems are documented in `docs/toronto-rea-findings.md` but are not exposed
+in this update yet. Toronto requires a WebGPU-capable browser (the original site requires WebGPU too).
+
+Note: `dist/index.html` still needs the `dist/bikenyc/`, `dist/sf/`, `dist/toronto/`, `dist/models/` and
+`dist/cities/` folders next to it when served. All embedded city datasets are third-party assets; check
+their licences before redistributing.
 
 ## Controls
 
@@ -94,7 +139,11 @@ wings, keep the descent gentle, and touch down under ~185 MPH.
 - `src/world/CityWorld.ts` — the city interface shared by both playable cities
 - `src/world/ManhattanCity.ts` — BikeNYC Manhattan provider
 - `src/world/SanFranciscoCity.ts` — RideAroundSF San Francisco provider (physics hooks + minimap)
+- `src/world/TorontoCity.ts` — Form & Element Toronto provider (physics hooks + minimap)
+- `docs/toronto-rea-findings.md` — REA notes on Toronto's model, weather, time-of-day and NPC logic
 - `src/world/CityBuilder.ts` — legacy city generation, colliders, elevated surfaces
 - `src/world/ProceduralTextures.ts` — all canvas-drawn textures and the environment cubemap
-- `src/vehicle/SupercarModel.ts` — car geometry and the staged wing transformation
+- `src/vehicle/SupercarModel.ts` — player car wrapper (wheels, crumple, damage, wings, explosion core)
+- `src/vehicle/aureliaCar.js` — Aurelia V12 Stradale model ported from `aurelia-hypercar-3d.html`
+- `src/components/LoadingCar3D.tsx` — 2D SVG/CSS loading screen
 - `src/components/SupercarAvionicsHud.tsx` — HUD

@@ -43,6 +43,8 @@ interface SfWorld {
   have: Set<string>;
   slots: Map<string, SfSlot>;
   hills?: SfHills;
+  radius?: { near: number; mid: number };
+  wide?: boolean;
   ground(x: number, z: number, y?: number): SfGround;
   height(x: number, z: number): number;
   surface(x: number, z: number): number;
@@ -52,6 +54,7 @@ interface SfWorld {
   inside(x: number, z: number): boolean;
   slot(x: number, z: number): SfSlot | undefined;
   settled(x: number, z: number, radius: number): boolean;
+  update?(x: number, z: number, altitude?: number): void;
   settle?(ms?: number): void;
 }
 interface SfEdge {
@@ -70,6 +73,7 @@ interface SfCtx {
   world: SfWorld;
   graph: SfGraph;
   index?: { sea?: number };
+  camera?: { position: { x: number; y: number; z: number } };
   on?(event: string, cb: (tile: { i: number; j: number }) => void): void;
 }
 export type SfSiteWindow = Window & {
@@ -79,7 +83,7 @@ export type SfSiteWindow = Window & {
 export const SF_SPAWN = { x: 2590.68, z: -2457.59, yawDeg: 81 };
 /** City-only feature set: the exact SF model minus scooter, HUD, traffic, crowds and audio. */
 export const SF_FRAME_PATH =
-  'sf/index.html?skip=journey,rider,sound,guide,phone,cars,people,wheels,cab,camps,wear,tags,market,life,trail,yards,fuel' +
+  'sf/index.html?skip=journey,rider,sound,guide,phone,cars,people,wheels,cab,camps,wear,tags,market,life,trail,yards,fuel,cablecar,streetcar' +
   `&at=${SF_SPAWN.x},${SF_SPAWN.z},${SF_SPAWN.yawDeg}&q=high`;
 
 interface RoofBuilding {
@@ -109,12 +113,24 @@ export class SanFranciscoCity implements CityWorld {
   public readonly waterY: number;
   private readonly world: SfWorld;
   private readonly graph: SfGraph;
+  private readonly camera?: { position: { x: number; y: number; z: number } };
   private readonly roofCache = new WeakMap<object, TileRoofs | null>();
+  private lastFocusX = NaN;
+  private lastFocusZ = NaN;
+  private focusVelX = 0;
+  private focusVelZ = 0;
 
   constructor(ctx: SfCtx) {
     this.world = ctx.world;
     this.graph = ctx.graph;
+    this.camera = ctx.camera;
     this.waterY = Number(ctx.index?.sea ?? 0.6);
+    // A wider detailed band plus ahead-of-camera prefetch keeps tiles ready at speed.
+    if (this.world.radius) {
+      this.world.radius.near = Math.max(this.world.radius.near ?? 0, 420);
+      this.world.radius.mid = Math.max(this.world.radius.mid ?? 0, 1380);
+    }
+    this.world.wide = true;
 
     // The parks/street cars are off, so their baked parked-car colliders must not push the
     // player car around invisibly. Real building walls, trees and street furniture stay.
@@ -141,8 +157,38 @@ export class SanFranciscoCity implements CityWorld {
     }
   }
 
-  public update(_dt: number, _focus?: THREE.Vector3): void {
-    // The embedded site runs its own streaming loop against our synced camera.
+  public update(dt: number, focus?: THREE.Vector3): void {
+    if (!focus || !this.world.update) return;
+    if (!Number.isFinite(this.lastFocusX)) {
+      this.lastFocusX = focus.x;
+      this.lastFocusZ = focus.z;
+      return;
+    }
+    const step = Math.max(1 / 240, Math.min(0.1, dt || 1 / 60));
+    let vx = (focus.x - this.lastFocusX) / step;
+    let vz = (focus.z - this.lastFocusZ) / step;
+    if (Math.hypot(vx, vz) > 240) { vx = 0; vz = 0; } // respawn / teleport
+    const blend = Math.min(1, step * 7);
+    this.focusVelX += (vx - this.focusVelX) * blend;
+    this.focusVelZ += (vz - this.focusVelZ) * blend;
+    this.lastFocusX = focus.x;
+    this.lastFocusZ = focus.z;
+
+    // Prefetch the road ahead: at 200 mph the default every-6th-frame center lags badly.
+    const speed = Math.hypot(this.focusVelX, this.focusVelZ);
+    let tx = focus.x, tz = focus.z;
+    if (speed > 0.5) {
+      const lead = Math.min(170, speed * 1.25);
+      tx += (this.focusVelX / speed) * lead;
+      tz += (this.focusVelZ / speed) * lead;
+    }
+    const cam = this.camera?.position;
+    const alt = cam ? Math.max(0, cam.y - this.world.height(tx, tz) - 40) : 0;
+    try {
+      this.world.update(tx, tz, alt);
+    } catch {
+      // streaming still continues from the site's own loop
+    }
   }
 
   public isWaterAt(x: number, z: number): boolean {
@@ -481,22 +527,28 @@ export async function loadSanFranciscoCity(
     } else if (!world.open) {
       emit('Loading San Francisco city engine', 0.22 + 0.22 * (1 - Math.exp(-elapsed / 9000)));
     } else {
+      if (world.radius) {
+        world.radius.near = Math.max(world.radius.near ?? 0, 420);
+        world.radius.mid = Math.max(world.radius.mid ?? 0, 1380);
+      }
+      world.wide = true;
+      world.update?.(SF_SPAWN.x, SF_SPAWN.z, 0);
       const ti = Math.floor(SF_SPAWN.x / 256), tj = Math.floor(SF_SPAWN.z / 256);
       let total = 0, done = 0;
-      for (let i = ti - 2; i <= ti + 2; i++) {
-        for (let j = tj - 2; j <= tj + 2; j++) {
+      for (let i = ti - 3; i <= ti + 3; i++) {
+        for (let j = tj - 3; j <= tj + 3; j++) {
           const key = `${i}_${j}`;
-          if (!world.have.has(key) || !tileNearTile(SF_SPAWN.x, SF_SPAWN.z, i, j, 330)) continue;
+          if (!world.have.has(key) || !tileNearTile(SF_SPAWN.x, SF_SPAWN.z, i, j, 420)) continue;
           total++;
           const slot = world.slots.get(key);
-          if (slot && slot.lod !== undefined && slot.lod >= 0 && !slot.busy) done++;
+          if (slot && slot.lod !== undefined && slot.lod === slot.want && slot.lod >= 0 && !slot.busy) done++;
         }
       }
       const frac = total > 0 ? done / total : 0;
       const creep = 1 - Math.exp(-elapsed / 18000);
       progress = Math.max(progress, 0.44 + 0.44 * frac + 0.06 * creep);
-      emit('Building San Francisco streets', progress);
-      const settled = world.settled(SF_SPAWN.x, SF_SPAWN.z, 300);
+      emit('Building San Francisco streets', Math.min(0.95, progress));
+      const settled = world.settled(SF_SPAWN.x, SF_SPAWN.z, 420);
       const busy = Number(world.busy) || 0;
       const ready = (scoot?.ready === true || elapsed > 8000) && settled && busy === 0;
       if (ready) break;
