@@ -1,4 +1,4 @@
-export type CityId = 'manhattan' | 'sf';
+export type CityId = 'manhattan' | 'sf' | 'toronto';
 
 export interface CityChoice {
   id: CityId;
@@ -26,13 +26,22 @@ export const CITIES: CityChoice[] = [
     detail: 'Steep hills, Victorian blocks, cable-car streets and ocean views.',
     snapshot: 'cities/sanfrancisco.jpg',
   },
+  {
+    id: 'toronto',
+    name: 'Toronto',
+    region: 'ONTARIO',
+    tagline: 'City Hall, CN Tower & the Harbour',
+    detail: 'Downtown towers, Queen Street, Nathan Phillips Square and the lake.',
+    snapshot: 'cities/toronto.jpg',
+  },
 ];
 
-/** `?city=manhattan` or `?city=sf` skips the picker; with no parameter the picker is shown. */
+/** `?city=manhattan`, `?city=sf` or `?city=toronto` skips the picker; with no parameter the picker is shown. */
 export function cityFromQuery(): CityId | null {
   if (typeof location === 'undefined') return null;
   const c = new URLSearchParams(location.search).get('city');
   if (c === 'sf' || c === 'sanfrancisco') return 'sf';
+  if (c === 'toronto' || c === 'to' || c === 'yyz') return 'toronto';
   if (c === 'manhattan' || c === 'nyc') return 'manhattan';
   return null;
 }

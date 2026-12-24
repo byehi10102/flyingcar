@@ -43,7 +43,7 @@ export const CitySelect: React.FC<Props> = ({ onSelect }) => {
         </p>
       </header>
 
-      <div className="relative z-10 grid w-full max-w-5xl grid-cols-1 gap-4 sm:grid-cols-2 sm:gap-6">
+      <div className="relative z-10 grid w-full max-w-6xl grid-cols-1 gap-4 md:grid-cols-3 md:gap-5">
         {CITIES.map((city) => (
           <button
             key={city.id}
@@ -69,17 +69,17 @@ export const CitySelect: React.FC<Props> = ({ onSelect }) => {
             <div className="absolute inset-x-0 bottom-0 p-4 sm:p-5">
               <div className="flex items-end justify-between gap-3">
                 <div>
-                  <h2 className="font-orbitron text-2xl font-extrabold tracking-wide text-white drop-shadow-[0_2px_10px_rgba(0,0,0,0.9)] sm:text-3xl">
+                  <h2 className="font-orbitron text-xl font-extrabold tracking-wide text-white drop-shadow-[0_2px_10px_rgba(0,0,0,0.9)] sm:text-2xl">
                     {city.name}
                   </h2>
-                  <p className="font-rajdhani mt-0.5 text-[13px] font-semibold tracking-wide text-sky-200 sm:text-sm">
+                  <p className="font-rajdhani mt-0.5 text-[12px] font-semibold tracking-wide text-sky-200 sm:text-[13px]">
                     {city.tagline}
                   </p>
-                  <p className="font-rajdhani mt-1 max-w-[34ch] text-[11px] leading-snug text-slate-300/85 sm:text-xs">
+                  <p className="font-rajdhani mt-1 max-w-[34ch] text-[11px] leading-snug text-slate-300/85">
                     {city.detail}
                   </p>
                 </div>
-                <span className="font-mono-tech hidden shrink-0 rounded-md border border-sky-400/50 bg-sky-500/15 px-2.5 py-1.5 text-[10px] tracking-[0.18em] text-sky-200 uppercase transition-colors group-hover:bg-sky-400/25 sm:inline-block">
+                <span className="font-mono-tech hidden shrink-0 rounded-md border border-sky-400/50 bg-sky-500/15 px-2 py-1.5 text-[9px] tracking-[0.16em] text-sky-200 uppercase transition-colors group-hover:bg-sky-400/25 lg:inline-block">
                   Enter
                 </span>
               </div>

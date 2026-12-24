@@ -43,7 +43,7 @@ export class ManhattanCity implements CityWorld {
       ? localToGame(SITE_RIDER_SPAWN.x, SITE_RIDER_SPAWN.z)
       : [0, 120];
     this.spawn = this.findSpawn(spawnTarget[0], spawnTarget[1]);
-    this.minimap = this.buildMinimap();
+    this.minimap = this.loadMinimap();
   }
 
   /**
@@ -205,6 +205,25 @@ export class ManhattanCity implements CityWorld {
     const spawn = best ?? { x: tx, z: tz, heading: 0 };
     const y = this.groundAt(spawn.x, spawn.z, 800).height;
     return { ...spawn, y };
+  }
+
+  /** Draws the minimap on the first visit, then reuses the saved image and bounds. */
+  private loadMinimap(): MinimapData {
+    // Change the version number whenever the map data or minimap colours change.
+    const key = `minimap-v1-${this.model ? 'model' : 'legacy'}`;
+    try {
+      const saved = localStorage.getItem(key);
+      if (saved) return JSON.parse(saved) as MinimapData;
+    } catch {
+      // storage blocked or corrupt: draw it again
+    }
+    const map = this.buildMinimap();
+    try {
+      localStorage.setItem(key, JSON.stringify(map));
+    } catch {
+      // storage full or blocked: the game still works
+    }
+    return map;
   }
 
   private buildMinimap(): MinimapData {
