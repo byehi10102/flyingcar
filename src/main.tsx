@@ -1,10 +1,7 @@
-import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import "./index.css";
 import App from "./App";
 
-createRoot(document.getElementById("root")!).render(
-  <StrictMode>
-    <App />
-  </StrictMode>
-);
+// No StrictMode: its dev-only double effect mount builds the whole 57k-building
+// city twice at once, roughly doubling load time and memory.
+createRoot(document.getElementById("root")!).render(<App />);

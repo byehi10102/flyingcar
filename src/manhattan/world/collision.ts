@@ -1,6 +1,14 @@
 import { WorldData } from './data';
 import { baseElevation, Override, pointInPoly } from './buildings';
 
+/** Building footprint prisms exported from the active city model. */
+export interface ColliderData {
+  nPts: Uint16Array;
+  base: Float32Array;
+  top: Float32Array;
+  pts: Float32Array;
+}
+
 /** Collision proxies (separate from visual geometry): footprint prisms in a 48 m spatial hash. */
 export class Collision {
   w: WorldData;
@@ -11,8 +19,28 @@ export class Collision {
   top: number[] = [];
   nBuild: number;
 
-  constructor(w: WorldData, overrides: Map<number, Override>) {
-    this.w = w; this.nBuild = w.nB;
+  constructor(w: WorldData, overrides: Map<number, Override>, data?: ColliderData) {
+    this.w = w;
+    if (data) {
+      this.nBuild = data.nPts.length;
+      let s = 0;
+      for (let i = 0; i < this.nBuild; i++) {
+        const n = data.nPts[i];
+        const ring = data.pts.subarray(s * 2, (s + n) * 2);
+        s += n;
+        this.polys.push(ring);
+        this.base.push(data.base[i]);
+        this.top.push(data.top[i]);
+        let a = 1e9, b = 1e9, c = -1e9, d = -1e9;
+        for (let k = 0; k < n * 2; k += 2) {
+          const x = ring[k], z = ring[k + 1];
+          if (x < a) a = x; if (x > c) c = x; if (z < b) b = z; if (z > d) d = z;
+        }
+        this.insert(i, a, b, c, d);
+      }
+      return;
+    }
+    this.nBuild = w.nB;
     for (let i = 0; i < w.nB; i++) {
       const n = w.bN[i], s = w.bStart[i];
       const ring = w.bPts.subarray(s * 2, (s + n) * 2);

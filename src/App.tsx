@@ -6,8 +6,15 @@ import { InputState, PhysicsEngine } from './physics/PhysicsEngine';
 import { TelemetryData } from './types/game';
 import { SupercarModel } from './vehicle/SupercarModel';
 import { buildManhattanCity } from './world/CityBuilder';
-import { MinimapData } from './world/ManhattanCity';
+import { ManhattanCity } from './world/ManhattanCity';
+import type { CityWorld, MinimapData } from './world/CityWorld';
 import { generateWorldTextures } from './world/ProceduralTextures';
+import { LoadingCar3D } from './components/LoadingCar3D';
+import { CitySelect } from './components/CitySelect';
+import { CityId, cityFromQuery } from './cities';
+import { siteCityEnabled, SITE_FRAME_PATH } from './world/siteCity';
+import { loadSanFranciscoCity, SF_FRAME_PATH, SfSiteWindow } from './world/SanFranciscoCity';
+import { gameToLocal } from './manhattan/world/siteCoords';
 
 const INITIAL_TELEMETRY: TelemetryData = {
   mode: 'DRIVING',
@@ -78,6 +85,9 @@ function detectMobileOrTabletDevice(): boolean {
 
 export function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
+  const siteFrameRef = useRef<HTMLIFrameElement | null>(null);
+  const [cityId, setCityId] = useState<CityId | null>(() => cityFromQuery());
+  const siteCity = cityId === null ? false : cityId === 'sf' ? true : siteCityEnabled();
   const physicsRef = useRef<PhysicsEngine | null>(null);
   const touchInputRef = useRef<InputState>({
     w: false,
@@ -93,10 +103,23 @@ export function App() {
   const [isMobile, setIsMobile] = useState<boolean>(() => detectMobileOrTabletDevice());
   const [telemetry, setTelemetry] = useState<TelemetryData>(INITIAL_TELEMETRY);
   const [minimap, setMinimap] = useState<MinimapData | null>(null);
-  const [loading, setLoading] = useState<{ text: string; fraction: number } | null>({
-    text: 'Preparing real Manhattan dataset',
-    fraction: 0,
+  const [loading, setLoading] = useState<{ text: string; fraction: number; error?: string } | null>(() => {
+    const initial = cityFromQuery();
+    if (!initial) return null;
+    return {
+      text: initial === 'sf' ? 'Preparing San Francisco model' : 'Preparing real Manhattan dataset',
+      fraction: 0,
+    };
   });
+
+  const handleSelectCity = useCallback((id: CityId) => {
+    setMinimap(null);
+    setLoading({
+      text: id === 'sf' ? 'Preparing San Francisco model' : 'Preparing real Manhattan dataset',
+      fraction: 0,
+    });
+    setCityId(id);
+  }, []);
 
   useEffect(() => {
     const coarseMq = window.matchMedia?.('(pointer: coarse)');
@@ -136,6 +159,7 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    if (!cityId) return;
     const container = mountRef.current;
     if (!container) return;
 
@@ -143,359 +167,601 @@ export function App() {
     let cleanup: (() => void) | null = null;
 
     const init = async () => {
-      // 1. Initialize WebGL Renderer with ACES Filmic Tone Mapping & Hardware Early-Z Depth Buffer
-      const renderer = new THREE.WebGLRenderer({
-        antialias: true,
-        powerPreference: 'high-performance',
-      });
-      renderer.setSize(window.innerWidth, window.innerHeight);
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
-      renderer.shadowMap.enabled = true;
-      renderer.shadowMap.type = THREE.PCFShadowMap;
-      renderer.shadowMap.autoUpdate = false;
-      renderer.shadowMap.needsUpdate = true;
-      renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      renderer.toneMappingExposure = 1.08;
-      container.innerHTML = '';
-      container.appendChild(renderer.domElement);
-
-      // 2. Scene & Atmospheric Sunny Daylight Sky + Horizon Haze
-      const scene = new THREE.Scene();
-      scene.background = new THREE.Color(0x5fa2e2);
-      scene.fog = new THREE.FogExp2(0xbad6f2, 0.00013);
-
-      const camera = new THREE.PerspectiveCamera(
-        62,
-        window.innerWidth / window.innerHeight,
-        0.65,
-        18000
-      );
-
-      // 3. Sunny Daylight Lighting (Hemisphere Sky Bounce + Shadow-Casting Sun)
-      const hemiLight = new THREE.HemisphereLight(0xdbeeff, 0x3b424c, 0.68);
-      hemiLight.position.set(0, 500, 0);
-      scene.add(hemiLight);
-
-      const sunLight = new THREE.DirectionalLight(0xfff5e4, 2.25);
-      const sunDirection = new THREE.Vector3(150, 260, 130).normalize();
-      sunLight.position.copy(sunDirection).multiplyScalar(360);
-      sunLight.castShadow = true;
-      sunLight.shadow.mapSize.width = 2048;
-      sunLight.shadow.mapSize.height = 2048;
-      sunLight.shadow.camera.near = 20;
-      sunLight.shadow.camera.far = 620;
-      const shadowBound = 135;
-      sunLight.shadow.camera.left = -shadowBound;
-      sunLight.shadow.camera.right = shadowBound;
-      sunLight.shadow.camera.top = shadowBound;
-      sunLight.shadow.camera.bottom = -shadowBound;
-      sunLight.shadow.camera.updateProjectionMatrix();
-      sunLight.shadow.bias = -0.0001;
-      sunLight.shadow.normalBias = 0.08;
-      scene.add(sunLight);
-      scene.add(sunLight.target);
-
-      const sunDisc = new THREE.Mesh(
-        new THREE.SphereGeometry(22, 20, 12),
-        new THREE.MeshBasicMaterial({ color: 0xfff3cf, toneMapped: false, fog: false }),
-      );
-      sunDisc.frustumCulled = false;
-      scene.add(sunDisc);
-      const glowCanvas = document.createElement('canvas');
-      glowCanvas.width = glowCanvas.height = 128;
-      const glowContext = glowCanvas.getContext('2d')!;
-      const glow = glowContext.createRadialGradient(64, 64, 0, 64, 64, 64);
-      glow.addColorStop(0, 'rgba(255,245,210,0.65)');
-      glow.addColorStop(0.15, 'rgba(255,236,190,0.2)');
-      glow.addColorStop(1, 'rgba(255,236,190,0)');
-      glowContext.fillStyle = glow;
-      glowContext.fillRect(0, 0, 128, 128);
-      const glowTexture = new THREE.CanvasTexture(glowCanvas);
-      const sunGlow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture, transparent: true, depthWrite: false, toneMapped: false, fog: false }));
-      sunGlow.scale.set(220, 220, 1);
-      scene.add(sunGlow);
-
-      // High-altitude fair-weather cumulus cloud layer
-      const cloudGroup = new THREE.Group();
-      const cloudMat = new THREE.MeshBasicMaterial({
-        color: 0xffffff,
-        transparent: true,
-        opacity: 0.42,
-      });
-      const cloudGeo = new THREE.BoxGeometry(1, 1, 1);
-      const cloudInst = new THREE.InstancedMesh(cloudGeo, cloudMat, 65);
-      const dummy = new THREE.Object3D();
-      for (let i = 0; i < 65; i++) {
-        const angle = (i / 65) * Math.PI * 2;
-        const radius = 350 + ((i * 173) % 1650);
-        dummy.position.set(
-          Math.cos(angle) * radius,
-          520 + (i % 5) * 35,
-          Math.sin(angle) * radius
-        );
-        dummy.scale.set(140 + (i % 4) * 55, 14 + (i % 3) * 6, 95 + (i % 5) * 40);
-        dummy.updateMatrix();
-        cloudInst.setMatrixAt(i, dummy.matrix);
-      }
-      cloudGroup.add(cloudInst);
-      scene.add(cloudGroup);
-
-      // 4. Real-data Manhattan city (OSM + NYC Open Data + DEM), streamed in chunks
-      const cityWorld = await buildManhattanCity((text, fraction) => {
-        if (!disposed) setLoading({ text, fraction });
-      });
-      if (disposed) {
-        renderer.dispose();
-        return;
-      }
-      scene.add(cityWorld.group);
-
-      const textures = generateWorldTextures();
-      scene.environment = textures.envMap;
-
-      const supercar = new SupercarModel(textures);
-      scene.add(supercar.root);
-
-      // 5. Initialize Physics Engine (WASD / Space / F / Q / R / arrows)
-      const physics = new PhysicsEngine(supercar, cityWorld, scene, camera);
-      physicsRef.current = physics;
-      setMinimap(cityWorld.minimap);
-
-      // Link the extra-PointLight shader variant now, behind the loading screen.
-      // Without this the first explosion relinks every city material and freezes
-      // the frame for ~1.7s on some drivers.
-      scene.add(physics.explosionLight);
-      await renderer.compileAsync(scene, camera);
-      scene.remove(physics.explosionLight);
-      if (disposed) {
-        renderer.dispose();
-        return;
-      }
-      setLoading(null);
-
-      // Dev-only inspection hook for visual verification (not in production build)
-      if (import.meta.env.DEV) {
-        (window as unknown as Record<string, unknown>).__dbg = {
-          tp: (x: number, z: number, heading = 0) => {
-            (physics as unknown as { forwardSpeed: number }).forwardSpeed = 0;
-            physics.velocity.set(0, 0, 0);
-            physics.heading = heading;
-            physics.position.set(x, cityWorld.groundAt(x, z, 800).height, z);
-          },
-          cam: (x: number, y: number, z: number, lx: number, ly: number, lz: number) => {
-            physics.debugCamera = true;
-            camera.position.set(x, y, z);
-            camera.lookAt(lx, ly, lz);
-          },
-          follow: () => {
-            physics.debugCamera = false;
-          },
-          g: (x: number, z: number) => cityWorld.groundAt(x, z, 800).height,
-          THREE,
-          renderer,
-          scene,
-          camera,
-          world: cityWorld,
-          physics,
-          perf: () => ({
-            calls: renderer.info.render.calls,
-            triangles: renderer.info.render.triangles,
-            programs: renderer.info.programs?.length ?? 0,
-            objects: (() => {
-              let n = 0;
-              scene.traverse(() => n++);
-              return n;
-            })(),
-          }),
-        };
-      }
-
-      // 6. Keyboard Input Listeners
-      const input: InputState = {
-        w: false,
-        s: false,
-        a: false,
-        d: false,
-        space: false,
-        arrowUp: false,
-        arrowDown: false,
-        arrowLeft: false,
-        arrowRight: false,
-      };
-
-      const onKeyDown = (e: KeyboardEvent) => {
-        switch (e.code) {
-          case 'KeyW':
-            input.w = true;
-            break;
-          case 'KeyS':
-            input.s = true;
-            break;
-          case 'KeyA':
-            input.a = true;
-            break;
-          case 'KeyD':
-            input.d = true;
-            break;
-          case 'Space':
-            e.preventDefault();
-            input.space = true;
-            break;
-          case 'ArrowUp':
-            e.preventDefault();
-            input.arrowUp = true;
-            break;
-          case 'ArrowDown':
-            e.preventDefault();
-            input.arrowDown = true;
-            break;
-          case 'ArrowLeft':
-            e.preventDefault();
-            input.arrowLeft = true;
-            break;
-          case 'ArrowRight':
-            e.preventDefault();
-            input.arrowRight = true;
-            break;
-          case 'KeyF':
-            if (!e.repeat) {
-              physics.toggleWings();
-            }
-            break;
-          case 'KeyR':
-            if (!e.repeat) {
-              physics.resetToSpawn();
-            }
-            break;
-          case 'KeyQ':
-            if (!e.repeat) {
-              physics.repairInPlace();
-            }
-            break;
-        }
-      };
-
-      const onKeyUp = (e: KeyboardEvent) => {
-        switch (e.code) {
-          case 'KeyW':
-            input.w = false;
-            break;
-          case 'KeyS':
-            input.s = false;
-            break;
-          case 'KeyA':
-            input.a = false;
-            break;
-          case 'KeyD':
-            input.d = false;
-            break;
-          case 'Space':
-            input.space = false;
-            break;
-          case 'ArrowUp':
-            input.arrowUp = false;
-            break;
-          case 'ArrowDown':
-            input.arrowDown = false;
-            break;
-          case 'ArrowLeft':
-            input.arrowLeft = false;
-            break;
-          case 'ArrowRight':
-            input.arrowRight = false;
-            break;
-        }
-      };
-
-      const onResize = () => {
-        camera.aspect = window.innerWidth / window.innerHeight;
-        camera.updateProjectionMatrix();
+      try {
+        // 1. Initialize WebGL Renderer with ACES Filmic Tone Mapping & Hardware Early-Z Depth Buffer
+        const renderer = new THREE.WebGLRenderer({
+          antialias: true,
+          powerPreference: 'high-performance',
+          alpha: siteCity,
+        });
         renderer.setSize(window.innerWidth, window.innerHeight);
-      };
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+        if (siteCity) renderer.setClearColor(0x000000, 0);
+        renderer.shadowMap.enabled = !siteCity;
+        renderer.shadowMap.type = THREE.PCFShadowMap;
+        renderer.shadowMap.autoUpdate = false;
+        renderer.shadowMap.needsUpdate = true;
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        renderer.toneMappingExposure = 1.08;
+        container.innerHTML = '';
+        container.appendChild(renderer.domElement);
 
-      window.addEventListener('keydown', onKeyDown);
-      window.addEventListener('keyup', onKeyUp);
-      window.addEventListener('resize', onResize);
+        // 2. Scene & Atmospheric Sunny Daylight Sky + Horizon Haze
+        // In embedded mode this renderer only draws the supercar over the BikeNYC canvas.
+        const scene = new THREE.Scene();
+        if (!siteCity) {
+          scene.background = new THREE.Color(0x5fa2e2);
+          scene.fog = new THREE.FogExp2(0xbad6f2, 0.00013);
+        }
 
-      // 7. Real-Time Delta-Time Game Loop
-      let animationFrameId = 0;
-      let lastTime = performance.now();
-      let hudUpdateTimer = 0;
-      let shadowFrame = 0;
-      let lastShadowX = 1e9;
-      let lastShadowZ = 1e9;
-      let lastNearCount = -1;
-      const combinedInput: InputState = {
-        w: false,
-        s: false,
-        a: false,
-        d: false,
-        space: false,
-        arrowUp: false,
-        arrowDown: false,
-        arrowLeft: false,
-        arrowRight: false,
-      };
+        const camera = new THREE.PerspectiveCamera(
+          62,
+          window.innerWidth / window.innerHeight,
+          0.65,
+          18000
+        );
 
-      const animate = (now: number) => {
+        // The city renderer runs in the same-origin iframe beneath this canvas.
+        // Feed it our camera pose in its world frame so the city streams around the car.
+        const syncSiteCamera = () => {
+          if (!siteCity) return;
+          const siteWin = siteFrameRef.current?.contentWindow as
+            | (SfSiteWindow & {
+                __extCam?: unknown;
+                scoot?: {
+                  ctx?: {
+                    cameraman?: (dt: number, c: { camera: THREE.PerspectiveCamera }) => void;
+                    __aeroCam?: boolean;
+                  };
+                };
+              })
+            | null;
+          if (!siteWin) return;
+          const isSf = cityId === 'sf';
+          const [lx, lz] = isSf
+            ? [camera.position.x, camera.position.z]
+            : gameToLocal(camera.position.x, camera.position.z);
+          const q = camera.quaternion;
+          siteWin.__extCam = {
+            pos: { x: lx, y: camera.position.y, z: lz },
+            quat: { x: q.x, y: q.y, z: q.z, w: q.w },
+            fov: camera.fov,
+          };
+          if (isSf) {
+            const sctx = siteWin.scoot?.ctx;
+            if (sctx && !sctx.__aeroCam) {
+              sctx.__aeroCam = true;
+              // RideAroundSF calls cameraman(dt, ctx) right before rendering and skips
+              // its scooter camera while it is set, so our chase camera drives the world.
+              sctx.cameraman = (_dt, c) => {
+                const ext = siteWin.__extCam as
+                  | { pos: { x: number; y: number; z: number }; quat: { x: number; y: number; z: number; w: number }; fov: number }
+                  | undefined;
+                if (!ext) return;
+                const cam = c.camera;
+                cam.position.set(ext.pos.x, ext.pos.y, ext.pos.z);
+                cam.quaternion.set(ext.quat.x, ext.quat.y, ext.quat.z, ext.quat.w);
+                cam.fov = ext.fov;
+                cam.updateProjectionMatrix();
+              };
+            }
+          }
+        };
+
+        // 3. Sunny Daylight Lighting (Hemisphere Sky Bounce + Shadow-Casting Sun)
+        const hemiLight = new THREE.HemisphereLight(0xdbeeff, 0x3b424c, 0.68);
+        hemiLight.position.set(0, 500, 0);
+        scene.add(hemiLight);
+
+        const sunLight = new THREE.DirectionalLight(0xfff5e4, 2.25);
+        const sunDirection = new THREE.Vector3(150, 260, 130).normalize();
+        sunLight.position.copy(sunDirection).multiplyScalar(360);
+        sunLight.castShadow = !siteCity;
+        sunLight.shadow.mapSize.width = 2048;
+        sunLight.shadow.mapSize.height = 2048;
+        sunLight.shadow.camera.near = 20;
+        sunLight.shadow.camera.far = 620;
+        const shadowBound = 135;
+        sunLight.shadow.camera.left = -shadowBound;
+        sunLight.shadow.camera.right = shadowBound;
+        sunLight.shadow.camera.top = shadowBound;
+        sunLight.shadow.camera.bottom = -shadowBound;
+        sunLight.shadow.camera.updateProjectionMatrix();
+        sunLight.shadow.bias = -0.0001;
+        sunLight.shadow.normalBias = 0.08;
+        scene.add(sunLight);
+        scene.add(sunLight.target);
+
+        const sunDisc = new THREE.Mesh(
+          new THREE.SphereGeometry(22, 20, 12),
+          new THREE.MeshBasicMaterial({ color: 0xfff3cf, toneMapped: false, fog: false }),
+        );
+        sunDisc.frustumCulled = false;
+        scene.add(sunDisc);
+        const glowCanvas = document.createElement('canvas');
+        glowCanvas.width = glowCanvas.height = 128;
+        const glowContext = glowCanvas.getContext('2d')!;
+        const glow = glowContext.createRadialGradient(64, 64, 0, 64, 64, 64);
+        glow.addColorStop(0, 'rgba(255,245,210,0.65)');
+        glow.addColorStop(0.15, 'rgba(255,236,190,0.2)');
+        glow.addColorStop(1, 'rgba(255,236,190,0)');
+        glowContext.fillStyle = glow;
+        glowContext.fillRect(0, 0, 128, 128);
+        const glowTexture = new THREE.CanvasTexture(glowCanvas);
+        const sunGlow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture, transparent: true, depthWrite: false, toneMapped: false, fog: false }));
+        sunGlow.scale.set(220, 220, 1);
+        scene.add(sunGlow);
+
+        // High-altitude fair-weather cumulus cloud layer
+        const cloudGroup = new THREE.Group();
+        const cloudMat = new THREE.MeshBasicMaterial({
+          color: 0xffffff,
+          transparent: true,
+          opacity: 0.42,
+        });
+        const cloudGeo = new THREE.BoxGeometry(1, 1, 1);
+        const cloudInst = new THREE.InstancedMesh(cloudGeo, cloudMat, 65);
+        const dummy = new THREE.Object3D();
+        for (let i = 0; i < 65; i++) {
+          const angle = (i / 65) * Math.PI * 2;
+          const radius = 350 + ((i * 173) % 1650);
+          dummy.position.set(
+            Math.cos(angle) * radius,
+            520 + (i % 5) * 35,
+            Math.sin(angle) * radius
+          );
+          dummy.scale.set(140 + (i % 4) * 55, 14 + (i % 3) * 6, 95 + (i % 5) * 40);
+          dummy.updateMatrix();
+          cloudInst.setMatrixAt(i, dummy.matrix);
+        }
+        cloudGroup.add(cloudInst);
+        if (siteCity) {
+          sunDisc.visible = false;
+          sunGlow.visible = false;
+          cloudGroup.visible = false;
+          scene.add(cloudGroup);
+        } else {
+          scene.add(cloudGroup);
+        }
+
+        // Let the loading bay paint its first 3D frame before heavy city work starts.
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+        if (disposed) {
+          renderer.dispose();
+          return;
+        }
+
+        // 4. Selected real-data city: Manhattan (BikeNYC) or San Francisco (RideAroundSF)
+        let cityWorld: CityWorld;
+        let manhattan: ManhattanCity | null = null;
+        if (cityId === 'manhattan') {
+          const m = await buildManhattanCity((text, fraction) => {
+            // Own setup/loading occupies the first ~55% of the bar; the embedded site takes it from there.
+            if (!disposed) setLoading({ text, fraction: 0.02 + Math.max(0, Math.min(1, fraction / 0.85)) * 0.53 });
+          });
+          if (disposed) {
+            renderer.dispose();
+            return;
+          }
+          manhattan = m;
+          if (!siteCity) scene.add(m.group);
+          cityWorld = m;
+        } else {
+          const sfWin = siteFrameRef.current?.contentWindow as unknown as SfSiteWindow | null;
+          if (!sfWin) throw new Error('San Francisco city frame unavailable');
+          if (!disposed) setLoading({ text: 'Starting San Francisco city engine', fraction: 0.1 });
+          const sf = await loadSanFranciscoCity(
+            sfWin,
+            (text, fraction) => {
+              if (!disposed) setLoading({ text, fraction: Math.min(0.9, fraction * 0.9) });
+            },
+            () => disposed
+          );
+          if (disposed || !sf) {
+            if (!disposed) throw new Error('San Francisco city failed to load');
+            renderer.dispose();
+            return;
+          }
+          cityWorld = sf;
+        }
+
+        const textures = generateWorldTextures();
+        scene.environment = textures.envMap;
+
+        const supercar = new SupercarModel(textures);
+        scene.add(supercar.root);
+
+        // Soft contact shadow under the car for the embedded city (its real shadow map is off
+        // because the city is drawn by BikeNYC's own canvas). Gives the car a planted look.
+        let carShadow: THREE.Mesh | null = null;
+        let shadowTex: THREE.CanvasTexture | null = null;
+        if (siteCity) {
+          const sc = document.createElement('canvas');
+          sc.width = sc.height = 128;
+          const sg = sc.getContext('2d')!;
+          const gr = sg.createRadialGradient(64, 64, 6, 64, 64, 62);
+          gr.addColorStop(0, 'rgba(0,0,0,0.78)');
+          gr.addColorStop(0.5, 'rgba(0,0,0,0.42)');
+          gr.addColorStop(1, 'rgba(0,0,0,0)');
+          sg.fillStyle = gr;
+          sg.fillRect(0, 0, 128, 128);
+          shadowTex = new THREE.CanvasTexture(sc);
+          carShadow = new THREE.Mesh(
+            new THREE.PlaneGeometry(4.0, 7.0),
+            new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, depthWrite: false, opacity: 0.62, toneMapped: false }),
+          );
+          carShadow.rotation.order = 'YXZ';
+          carShadow.renderOrder = 1;
+          scene.add(carShadow);
+        }
+
+        const shadowFlatQ = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
+        const shadowEuler = new THREE.Euler();
+
+        // 5. Initialize Physics Engine (WASD / Space / F / Q / R / arrows)
+        const physics = new PhysicsEngine(supercar, cityWorld, scene, camera);
+        physicsRef.current = physics;
+        setMinimap(cityWorld.minimap);
+
+        // Link the extra-PointLight shader variant now, behind the loading screen.
+        // Without this the first explosion relinks every city material and freezes
+        // the frame for ~1.7s on some drivers.
+        scene.add(physics.explosionLight);
+        if (!disposed) setLoading({ text: 'Compiling street shaders', fraction: cityId === 'sf' ? 0.94 : 0.58 });
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+        // Cap the wait so a driver that never reports shader completion cannot strand the loader.
+        await Promise.race([
+          renderer.compileAsync(scene, camera).catch((err) => console.warn('Shader precompile skipped:', err)),
+          new Promise<void>((resolve) => setTimeout(resolve, 4000)),
+        ]);
+        scene.remove(physics.explosionLight);
+        if (disposed) {
+          renderer.dispose();
+          return;
+        }
+
+        if (siteCity) {
+          if (cityId === 'manhattan') {
+            const sw = siteFrameRef.current?.contentWindow as
+              | (Window & { __fw?: any; __siteCtx?: any })
+              | null;
+            const waitStart = performance.now();
+            let progress = 0.58;
+            let maxTw = 1;
+            let maxWaits = 1;
+            let lastText = '';
+            let lastFrac = -1;
+            const emit = (text: string, frac: number) => {
+              const f = Math.round(frac * 200) / 200;
+              if (text === lastText && f === lastFrac) return;
+              lastText = text; lastFrac = f;
+              if (!disposed) setLoading({ text, fraction: f });
+            };
+            emit('Starting BikeNYC city engine', progress);
+            let rafWait = 0;
+            const tickWait = () => {
+              syncSiteCamera();
+              if (!disposed) rafWait = requestAnimationFrame(tickWait);
+            };
+            tickWait();
+            let siteReady = false;
+            while (!disposed && performance.now() - waitStart < 180000) {
+              try {
+                const fw = sw && sw.__fw;
+                const ctx = sw && sw.__siteCtx;
+                if (fw && ctx) {
+                  const st = fw.stats();
+                  const waitsArr = fw.waiting ? fw.waiting() : [];
+                  const waits = waitsArr.length;
+                  const tw = Number(st.tilesWaiting) || 0;
+                  maxTw = Math.max(maxTw, tw);
+                  maxWaits = Math.max(maxWaits, waits);
+                  const fileShare = ctx.files?.share ? Math.max(0, Math.min(1, ctx.files.share())) : 0;
+                  const waitFrac = 1 - Math.min(1, waits / Math.max(4, maxWaits));
+                  const tileFrac = maxTw > 0 ? 1 - Math.min(1, Math.max(0, tw) / maxTw) : (st.tilesClose > 0 ? 1 : 0);
+                  const elapsed = performance.now() - waitStart;
+                  const creep = 1 - Math.exp(-elapsed / 15000);
+                  const raw = 0.58 + 0.07 * fileShare + 0.10 * waitFrac + 0.18 * tileFrac + 0.05 * creep;
+                  const readyNow = fw.ready === true && waits === 0;
+                  progress = Math.max(progress, Math.min(readyNow ? 0.985 : 0.95, raw));
+                  const stageText = readyNow
+                    ? 'Finalizing BikeNYC city'
+                    : fileShare < 0.85
+                      ? 'Downloading BikeNYC city assets'
+                      : 'Building BikeNYC Manhattan';
+                  emit(stageText, progress);
+                  if (readyNow) { siteReady = true; break; }
+                } else {
+                  progress = Math.max(progress, 0.59 + 0.03 * (1 - Math.exp(-(performance.now() - waitStart) / 8000)));
+                  emit('Starting BikeNYC city engine', progress);
+                }
+              } catch {
+                // iframe engine still starting
+              }
+              await new Promise<void>((resolve) => setTimeout(resolve, 150));
+            }
+            if (siteReady && sw?.__fw?.settle) {
+              emit('Finishing BikeNYC city', Math.max(progress, 0.985));
+              try {
+                await Promise.race([
+                  sw.__fw.settle() as Promise<unknown>,
+                  new Promise<void>((resolve) => setTimeout(resolve, 7000)),
+                ]);
+              } catch {
+                // keep streaming live if settle times out
+              }
+            }
+            cancelAnimationFrame(rafWait);
+            syncSiteCamera();
+            emit(siteReady ? 'Ready' : 'Starting city', 1);
+            await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+            await new Promise<void>((resolve) => setTimeout(resolve, 120));
+          } else {
+            // SF tiles around spawn were built before the car; hand the camera over now.
+            syncSiteCamera();
+            if (!disposed) setLoading({ text: 'Ready', fraction: 1 });
+            await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+            await new Promise<void>((resolve) => setTimeout(resolve, 350));
+          }
+        }
+        setLoading(null);
+
+        // Dev-only inspection hook for visual verification (not in production build)
+        if (import.meta.env.DEV) {
+          (window as unknown as Record<string, unknown>).__dbg = {
+            tp: (x: number, z: number, heading = 0) => {
+              (physics as unknown as { forwardSpeed: number }).forwardSpeed = 0;
+              physics.velocity.set(0, 0, 0);
+              physics.heading = heading;
+              physics.position.set(x, cityWorld.groundAt(x, z, 800).height, z);
+            },
+            cam: (x: number, y: number, z: number, lx: number, ly: number, lz: number) => {
+              physics.debugCamera = true;
+              camera.position.set(x, y, z);
+              camera.lookAt(lx, ly, lz);
+            },
+            follow: () => {
+              physics.debugCamera = false;
+            },
+            g: (x: number, z: number) => cityWorld.groundAt(x, z, 800).height,
+            THREE,
+            renderer,
+            scene,
+            camera,
+            world: cityWorld,
+            physics,
+            perf: () => ({
+              calls: renderer.info.render.calls,
+              triangles: renderer.info.render.triangles,
+              programs: renderer.info.programs?.length ?? 0,
+              objects: (() => {
+                let n = 0;
+                scene.traverse(() => n++);
+                return n;
+              })(),
+            }),
+          };
+        }
+
+        // 6. Keyboard Input Listeners
+        const input: InputState = {
+          w: false,
+          s: false,
+          a: false,
+          d: false,
+          space: false,
+          arrowUp: false,
+          arrowDown: false,
+          arrowLeft: false,
+          arrowRight: false,
+        };
+
+        const onKeyDown = (e: KeyboardEvent) => {
+          switch (e.code) {
+            case 'KeyW':
+              input.w = true;
+              break;
+            case 'KeyS':
+              input.s = true;
+              break;
+            case 'KeyA':
+              input.a = true;
+              break;
+            case 'KeyD':
+              input.d = true;
+              break;
+            case 'Space':
+              e.preventDefault();
+              input.space = true;
+              break;
+            case 'ArrowUp':
+              e.preventDefault();
+              input.arrowUp = true;
+              break;
+            case 'ArrowDown':
+              e.preventDefault();
+              input.arrowDown = true;
+              break;
+            case 'ArrowLeft':
+              e.preventDefault();
+              input.arrowLeft = true;
+              break;
+            case 'ArrowRight':
+              e.preventDefault();
+              input.arrowRight = true;
+              break;
+            case 'KeyF':
+              if (!e.repeat) {
+                physics.toggleWings();
+              }
+              break;
+            case 'KeyR':
+              if (!e.repeat) {
+                physics.resetToSpawn();
+              }
+              break;
+            case 'KeyQ':
+              if (!e.repeat) {
+                physics.repairInPlace();
+              }
+              break;
+          }
+        };
+
+        const onKeyUp = (e: KeyboardEvent) => {
+          switch (e.code) {
+            case 'KeyW':
+              input.w = false;
+              break;
+            case 'KeyS':
+              input.s = false;
+              break;
+            case 'KeyA':
+              input.a = false;
+              break;
+            case 'KeyD':
+              input.d = false;
+              break;
+            case 'Space':
+              input.space = false;
+              break;
+            case 'ArrowUp':
+              input.arrowUp = false;
+              break;
+            case 'ArrowDown':
+              input.arrowDown = false;
+              break;
+            case 'ArrowLeft':
+              input.arrowLeft = false;
+              break;
+            case 'ArrowRight':
+              input.arrowRight = false;
+              break;
+          }
+        };
+
+        const onResize = () => {
+          camera.aspect = window.innerWidth / window.innerHeight;
+          camera.updateProjectionMatrix();
+          renderer.setSize(window.innerWidth, window.innerHeight);
+        };
+
+        window.addEventListener('keydown', onKeyDown);
+        window.addEventListener('keyup', onKeyUp);
+        window.addEventListener('resize', onResize);
+
+        // 7. Real-Time Delta-Time Game Loop
+        let animationFrameId = 0;
+        let lastTime = performance.now();
+        let hudUpdateTimer = 0;
+        let shadowFrame = 0;
+        let lastShadowX = 1e9;
+        let lastShadowZ = 1e9;
+        let lastNearCount = -1;
+        const combinedInput: InputState = {
+          w: false,
+          s: false,
+          a: false,
+          d: false,
+          space: false,
+          arrowUp: false,
+          arrowDown: false,
+          arrowLeft: false,
+          arrowRight: false,
+        };
+
+        const animate = (now: number) => {
+          animationFrameId = requestAnimationFrame(animate);
+          const rawDt = (now - lastTime) / 1000;
+          lastTime = now;
+
+          const touch = touchInputRef.current;
+          combinedInput.w = input.w || touch.w;
+          combinedInput.s = input.s || touch.s;
+          combinedInput.a = input.a || touch.a;
+          combinedInput.d = input.d || touch.d;
+          combinedInput.space = input.space || touch.space;
+          combinedInput.arrowUp = input.arrowUp || touch.arrowUp;
+          combinedInput.arrowDown = input.arrowDown || touch.arrowDown;
+          combinedInput.arrowLeft = input.arrowLeft || touch.arrowLeft;
+          combinedInput.arrowRight = input.arrowRight || touch.arrowRight;
+
+          const latestTelemetry = physics.update(rawDt, combinedInput);
+          cityWorld.update(rawDt, physics.position);
+          if (siteCity) syncSiteCamera();
+          if (carShadow) {
+            const cp = physics.position;
+            const gy = cityWorld.groundAt(cp.x, cp.z, cp.y + 5).height;
+            const agl = Math.max(0, cp.y - gy);
+            const air = THREE.MathUtils.smoothstep(agl, 0.5, 20);
+            const ss = 1 + air * 0.6;
+            carShadow.position.set(cp.x, gy + 0.07, cp.z);
+            if (agl < 0.9) {
+              // Slope SF hills: follow the car's terrain pitch/roll so the shadow hugs the road.
+              shadowEuler.set(physics.pitch, physics.heading, physics.roll, 'YXZ');
+              carShadow.quaternion.setFromEuler(shadowEuler).multiply(shadowFlatQ);
+            } else {
+              shadowEuler.set(-Math.PI / 2, physics.heading, 0, 'YXZ');
+              carShadow.quaternion.setFromEuler(shadowEuler);
+            }
+            carShadow.scale.set(ss, ss, 1);
+            (carShadow.material as THREE.MeshBasicMaterial).opacity = 0.62 * (1 - air * 0.72);
+            carShadow.visible = agl < 40;
+          }
+
+          shadowFrame++;
+          const nearCount = manhattan ? manhattan.inner.stats.near : 0;
+          const movedShadowSq =
+            (physics.position.x - lastShadowX) ** 2 + (physics.position.z - lastShadowZ) ** 2;
+          if (shadowFrame >= 3 || movedShadowSq > 0.25 || nearCount !== lastNearCount) {
+            shadowFrame = 0;
+            lastShadowX = physics.position.x;
+            lastShadowZ = physics.position.z;
+            lastNearCount = nearCount;
+            sunLight.position.copy(physics.position).addScaledVector(sunDirection, 360);
+            sunLight.target.position.copy(physics.position);
+            sunLight.target.updateMatrixWorld();
+            renderer.shadowMap.needsUpdate = true;
+          }
+          sunDisc.position.copy(camera.position).addScaledVector(sunDirection, 5000);
+          sunGlow.position.copy(sunDisc.position);
+
+          renderer.render(scene, camera);
+
+          // Throttle React HUD state updates to ~20 Hz for ultra-smooth 60fps rendering
+          hudUpdateTimer += rawDt;
+          if (hudUpdateTimer >= 0.05) {
+            hudUpdateTimer = 0;
+            setTelemetry(latestTelemetry);
+          }
+        };
+
         animationFrameId = requestAnimationFrame(animate);
-        const rawDt = (now - lastTime) / 1000;
-        lastTime = now;
 
-        const touch = touchInputRef.current;
-        combinedInput.w = input.w || touch.w;
-        combinedInput.s = input.s || touch.s;
-        combinedInput.a = input.a || touch.a;
-        combinedInput.d = input.d || touch.d;
-        combinedInput.space = input.space || touch.space;
-        combinedInput.arrowUp = input.arrowUp || touch.arrowUp;
-        combinedInput.arrowDown = input.arrowDown || touch.arrowDown;
-        combinedInput.arrowLeft = input.arrowLeft || touch.arrowLeft;
-        combinedInput.arrowRight = input.arrowRight || touch.arrowRight;
-
-        const latestTelemetry = physics.update(rawDt, combinedInput);
-        cityWorld.update(rawDt, physics.position);
-
-        shadowFrame++;
-        const nearCount = cityWorld.inner.stats.near;
-        const movedShadowSq =
-          (physics.position.x - lastShadowX) ** 2 + (physics.position.z - lastShadowZ) ** 2;
-        if (shadowFrame >= 3 || movedShadowSq > 0.25 || nearCount !== lastNearCount) {
-          shadowFrame = 0;
-          lastShadowX = physics.position.x;
-          lastShadowZ = physics.position.z;
-          lastNearCount = nearCount;
-          sunLight.position.copy(physics.position).addScaledVector(sunDirection, 360);
-          sunLight.target.position.copy(physics.position);
-          sunLight.target.updateMatrixWorld();
-          renderer.shadowMap.needsUpdate = true;
+        cleanup = () => {
+          cancelAnimationFrame(animationFrameId);
+          window.removeEventListener('keydown', onKeyDown);
+          window.removeEventListener('keyup', onKeyUp);
+          window.removeEventListener('resize', onResize);
+          sunDisc.geometry.dispose();
+          sunDisc.material.dispose();
+          sunGlow.material.dispose();
+          glowTexture.dispose();
+          carShadow?.geometry.dispose();
+          if (carShadow) (carShadow.material as THREE.Material).dispose();
+          shadowTex?.dispose();
+          renderer.dispose();
+        };
+      } catch (err) {
+        console.error('Game initialization failed:', err);
+        if (!disposed) {
+          setLoading({
+            text: 'Game failed to load',
+            fraction: 0,
+            error: err instanceof Error ? err.message : String(err),
+          });
         }
-        sunDisc.position.copy(camera.position).addScaledVector(sunDirection, 5000);
-        sunGlow.position.copy(sunDisc.position);
-
-        renderer.render(scene, camera);
-
-        // Throttle React HUD state updates to ~20 Hz for ultra-smooth 60fps rendering
-        hudUpdateTimer += rawDt;
-        if (hudUpdateTimer >= 0.05) {
-          hudUpdateTimer = 0;
-          setTelemetry(latestTelemetry);
-        }
-      };
-
-      animationFrameId = requestAnimationFrame(animate);
-
-      cleanup = () => {
-        cancelAnimationFrame(animationFrameId);
-        window.removeEventListener('keydown', onKeyDown);
-        window.removeEventListener('keyup', onKeyUp);
-        window.removeEventListener('resize', onResize);
-        sunDisc.geometry.dispose();
-        sunDisc.material.dispose();
-        sunGlow.material.dispose();
-        glowTexture.dispose();
-        renderer.dispose();
-      };
+      }
     };
 
     void init();
@@ -503,12 +769,25 @@ export function App() {
       disposed = true;
       cleanup?.();
     };
-  }, [WORLD_BUILD_REV]);
+  }, [cityId, WORLD_BUILD_REV]);
+
+  if (!cityId) return <CitySelect onSelect={handleSelectCity} />;
 
   return (
     <div className="relative h-dvh w-screen overflow-hidden bg-black select-none">
-      {/* Full-Viewport 3D WebGL Canvas Container */}
-      <div ref={mountRef} className="h-full w-full" />
+      {/* Real city renderer: BikeNYC Manhattan or RideAroundSF San Francisco */}
+      {siteCity && (
+        <iframe
+          ref={siteFrameRef}
+          src={`${import.meta.env.BASE_URL || '/'}${cityId === 'sf' ? SF_FRAME_PATH : SITE_FRAME_PATH}`}
+          title={cityId === 'sf' ? 'San Francisco city' : 'BikeNYC city'}
+          aria-hidden="true"
+          tabIndex={-1}
+          className="pointer-events-none absolute inset-0 z-0 h-full w-full border-0"
+        />
+      )}
+      {/* Full-Viewport 3D WebGL Canvas Container (supercar overlay when embedded) */}
+      <div ref={mountRef} className="relative z-10 h-full w-full" />
 
       {/* Hybrid Supercar & Avionics Telemetry HUD */}
       <SupercarAvionicsHud
@@ -529,21 +808,8 @@ export function App() {
         />
       )}
 
-      {/* Real-city dataset loading progress */}
-      {loading && (
-        <div className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-4 bg-slate-950/90">
-          <div className="font-rajdhani text-xl font-bold tracking-[0.25em] text-sky-300 uppercase">
-            Manhattan // Real-World City Data
-          </div>
-          <div className="h-1.5 w-80 overflow-hidden rounded bg-white/10">
-            <div
-              className="h-full bg-sky-400 transition-all duration-200"
-              style={{ width: `${Math.round(loading.fraction * 100)}%` }}
-            />
-          </div>
-          <div className="font-mono-tech text-xs text-slate-400">{loading.text}</div>
-        </div>
-      )}
+      {/* Hyper-real 3D supercar loading bay */}
+      {loading && <LoadingCar3D text={loading.text} fraction={loading.fraction} error={loading.error} />}
     </div>
   );
 }

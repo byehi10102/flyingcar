@@ -9,6 +9,8 @@ import { G, makeBuildingMaterial, makeAsphaltMaterial, makeMarkingMaterial, make
 import { Collision } from './collision';
 import { resolveLandmarks, buildLandmarkMeshes, buildBridgeStructures, LandmarkInfo } from './landmarks';
 import { approachStop, makeSignalPlan, signalPhaseAt, SignalPhase } from './signals';
+import { CityModel } from './cityModel';
+import { buildBikeFar, buildBikeNear } from './bikeBuildings';
 
 export interface ApproachSignalState {
   junctionKey: number;
@@ -44,9 +46,11 @@ export class World {
   landmarks: LandmarkInfo[] = [];
   chunks = new Map<number, Chunk>();
   bByChunk = new Map<number, number[]>();
+  mByChunk = new Map<number, number[]>();
+  model?: CityModel;
   tasks: Task[] = [];
   brokenProps: PropCollider[] = [];
-  NEAR_R = 960; FAR_R = 9500;
+  NEAR_R = 640; FAR_R = 5200;
   private lastScanX = 1e9;
   private lastScanZ = 1e9;
   private scanFrame = 0;
@@ -55,8 +59,8 @@ export class World {
   water: THREE.Mesh;
   staticGroup = new THREE.Group();
 
-  constructor(scene: THREE.Scene, w: WorldData, progress: (s: string, f: number) => void) {
-    this.scene = scene; this.w = w;
+  constructor(scene: THREE.Scene, w: WorldData, progress: (s: string, f: number) => void, model?: CityModel) {
+    this.scene = scene; this.w = w; this.model = model;
     progress('Building street graph, junctions & curb returns', 0.45);
     this.net = new RoadNet(w);
     progress('Indexing street furniture & trees', 0.6);
@@ -66,20 +70,36 @@ export class World {
     const lm = resolveLandmarks(w);
     this.overrides = lm.overrides; this.landmarks = lm.list;
     progress('Generating collision proxies', 0.74);
-    this.col = new Collision(w, this.overrides);
+    this.col = new Collision(w, this.overrides, model?.colliders);
     progress('Constructing landmark & bridge models', 0.82);
-    const lmm = buildLandmarkMeshes(w, this.net, lm.resolved, this.col);
+    const lmm = model ? null : buildLandmarkMeshes(w, this.net, lm.resolved, this.col);
     const br = buildBridgeStructures(w, this.net, this.col);
-    this.staticGroup.add(lmm.group, br);
+    this.staticGroup.add(br);
+    if (lmm) this.staticGroup.add(lmm.group);
     scene.add(this.staticGroup);
     // chunk index
+    if (model) {
+      const d = model.data;
+      for (let i = 0; i < d.nB; i++) {
+        let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9;
+        for (let p = d.bPolyStart[i]; p < d.bPolyStart[i + 1]; p++) {
+          for (let k = d.polyStart[p]; k < d.polyStart[p + 1]; k++) {
+            const x = d.pts[k * 2], z = d.pts[k * 2 + 1];
+            if (x < x0) x0 = x; if (x > x1) x1 = x; if (z < z0) z0 = z; if (z > z1) z1 = z;
+          }
+        }
+        if (x1 < x0) continue;
+        const k = chunkKey(...chunkCoord((x0 + x1) / 2, (z0 + z1) / 2));
+        let a = this.mByChunk.get(k); if (!a) this.mByChunk.set(k, (a = [])); a.push(i);
+      }
+    }
     for (let i = 0; i < w.nB; i++) {
       const k = chunkKey(...chunkCoord((w.bBB[i * 4] + w.bBB[i * 4 + 2]) / 2, (w.bBB[i * 4 + 1] + w.bBB[i * 4 + 3]) / 2));
       let a = this.bByChunk.get(k); if (!a) this.bByChunk.set(k, (a = [])); a.push(i);
     }
     for (let cz = 0; cz < CNZ; cz++) for (let cx = 0; cx < CNX; cx++) {
       const key = chunkKey(cx, cz);
-      let has = this.bByChunk.has(key) || this.net.segsByChunk.has(key);
+      let has = this.bByChunk.has(key) || this.mByChunk.has(key) || this.net.segsByChunk.has(key);
       if (!has) for (let a = 0; a < 8 && !has; a++) for (let b = 0; b < 8; b++) if (landAt(w, WX0 + cx * CHUNK + a * 64 + 32, WZ0 + cz * CHUNK + b * 64 + 32)) { has = true; break; }
       if (has) this.chunks.set(key, { cx, cz, key, mx: WX0 + cx * CHUNK + CHUNK / 2, mz: WZ0 + cz * CHUNK + CHUNK / 2 });
     }
@@ -122,9 +142,14 @@ export class World {
     if (t.geo) { const m = makeTerrainMaterial(t.ctrl, null, new THREE.Vector3(WX0 + c.cx * CHUNK, WZ0 + c.cz * CHUNK, CHUNK)); this.mesh(t.geo, m, g, false, false); g.userData.disposables = [m, t.ctrl]; } else t.ctrl.dispose();
     yield;
     const B = new BldgBuf();
-    const list = this.bByChunk.get(c.key) || [];
     let n = 0;
-    for (const i of list) { const ov = this.overrides.get(i); if (ov?.hidden) continue; buildFar(this.w, i, B, ov); if (++n % 90 === 0) yield; }
+    if (this.model) {
+      const data = this.model.data;
+      for (const i of this.mByChunk.get(c.key) || []) { buildBikeFar(data, i, B); if (++n % 50 === 0) yield; }
+    } else {
+      const list = this.bByChunk.get(c.key) || [];
+      for (const i of list) { const ov = this.overrides.get(i); if (ov?.hidden) continue; buildFar(this.w, i, B, ov); if (++n % 90 === 0) yield; }
+    }
     this.mesh(B.toGeometry(), this.mats.bld, g, false, false);
     yield;
     const wp = buildWaterAndPiers(this.w, c.cx, c.cz, false, null);
@@ -159,9 +184,14 @@ export class World {
     yield;
     const B = new BldgBuf();
     const props = newProps();
-    const list = this.bByChunk.get(c.key) || [];
     let n = 0;
-    for (const i of list) { const ov = this.overrides.get(i); if (ov?.hidden) continue; buildNear(this.w, i, B, props, ov); if (++n % 28 === 0) yield; }
+    if (this.model) {
+      const data = this.model.data;
+      for (const i of this.mByChunk.get(c.key) || []) { buildBikeNear(data, i, B, props); if (++n % 28 === 0) yield; }
+    } else {
+      const list = this.bByChunk.get(c.key) || [];
+      for (const i of list) { const ov = this.overrides.get(i); if (ov?.hidden) continue; buildNear(this.w, i, B, props, ov); if (++n % 28 === 0) yield; }
+    }
     this.mesh(B.toGeometry(), this.mats.bld, g, true, true);
     for (const o of this.kit.roofMeshes(props)) g.add(o);
     yield;

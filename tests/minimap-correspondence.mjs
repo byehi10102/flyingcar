@@ -15,21 +15,35 @@
 //      3D world's landAt at the coordinate
 //
 // Usage: node tests/minimap-correspondence.mjs   (writes tests/minimap-correspondence.png)
-import { writeFileSync } from "node:fs";
+import { writeFileSync, readFileSync } from "node:fs";
 import { RoadNet, loadWorld, landAt } from "./road-network.mjs";
 
 const world = await loadWorld(() => {});
 const net = new RoadNet(world);
 const w = net.w, pts = w.rPts;
 
-// ---- bounds exactly as buildMinimap ----
+// ---- bounds exactly as buildMinimap: land + roads + active (bikenyc) model footprints ----
 let x0 = 1e9, z0 = 1e9, x1 = -1e9, z1 = -1e9;
-for (const L of world.land) {
-  for (let i = 0; i < L.pts.length; i += 2) {
-    x0 = Math.min(x0, L.pts[i]); x1 = Math.max(x1, L.pts[i]);
-    z0 = Math.min(z0, L.pts[i + 1]); z1 = Math.max(z1, L.pts[i + 1]);
-  }
+const grow = (x, z) => {
+  x0 = Math.min(x0, x); x1 = Math.max(x1, x);
+  z0 = Math.min(z0, z); z1 = Math.max(z1, z);
+};
+for (const L of world.land) for (let i = 0; i < L.pts.length; i += 2) grow(L.pts[i], L.pts[i + 1]);
+for (let r = 0; r < w.nR; r++) {
+  const s = w.rStart[r];
+  for (let i = 0; i < w.rN[r]; i++) grow(pts[(s + i) * 2], pts[(s + i) * 2 + 1]);
 }
+const cb = readFileSync(new URL("../public/models/bikenyc-city.bin", import.meta.url));
+const cab = cb.buffer.slice(cb.byteOffset, cb.byteOffset + cb.byteLength);
+const cdv = new DataView(cab);
+const cnB = cdv.getUint32(8, true), cnP = cdv.getUint32(12, true);
+let coff = 16;
+coff = (coff + (cnB + 1) * 4 + 3) & ~3;
+const cpolyStart = new Uint32Array(cab, coff, cnP + 1);
+coff = (coff + (cnP + 1) * 4 + 3) & ~3;
+const ctotal = cpolyStart[cnP];
+const cpts = new Float32Array(cab, coff, ctotal * 2);
+for (let i = 0; i < ctotal * 2; i += 2) grow(cpts[i], cpts[i + 1]);
 x0 -= 300; x1 += 300; z0 -= 300; z1 += 300;
 const W = 260, H = Math.round((W * (z1 - z0)) / (x1 - x0));
 const k = (W * 2) / (x1 - x0);

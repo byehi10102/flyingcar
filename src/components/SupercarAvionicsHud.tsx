@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { TelemetryData, WingStatus } from '../types/game';
-import { MinimapData } from '../world/ManhattanCity';
+import { MinimapData } from '../world/CityWorld';
 
 interface Props {
   telemetry: TelemetryData;
