@@ -478,7 +478,8 @@ export async function loadTorontoCity(
         hudText
       )
     ) {
-      const msg = hudText.replace(/\s+/g, ' ').trim().slice(0, 220);
+      const first = hudText.split('.')[0].replace(/\s+/g, ' ').trim();
+      const msg = first ? `${first.slice(0, 160)}. Toronto needs a WebGPU-capable browser and enough memory.` : '';
       throw new Error(msg || 'Toronto city could not start. It needs a WebGPU-capable browser.');
     }
     if (boot?.state) {
