@@ -20,8 +20,26 @@ const loading = read('src/components/LoadingCar3D.tsx');
 assert.match(loading, /Choose another city/, 'error state must let the user leave the loading screen');
 
 const toronto = read('src/world/TorontoCity.ts');
-assert.match(toronto, /models\/toronto-city\.bin/, 'Toronto must load the bundled local 3D model file');
-assert.match(toronto, /Toronto 3D model file/, 'Toronto loader must explain a missing/failed model file');
+assert.match(toronto, /toronto\/index\.html\?ui=0&device=computer&mode=fly/, 'Toronto must load the toronto-simulator build');
+assert.match(toronto, /__sim/, 'Toronto loader must read the engine state (__sim)');
+assert.match(toronto, /collider\.move\(/, 'Toronto physics must query the engine collider');
+
+// Quality settings bar: Auto by default, live hooks for every city engine.
+const quality = read('src/quality.ts');
+assert.match(quality, /'auto' \| 'performance' \| 'balanced' \| 'ultra'/, 'quality settings must offer Auto/Performance/Balanced/Ultra');
+assert.match(quality, /return 'auto'/, 'Auto must be the default quality');
+assert.match(quality, /aero\.quality/, 'quality choice must persist across sessions');
+assert.match(quality, /setQuality\?\.\(q\)/, 'Toronto quality hook missing');
+assert.match(quality, /governor/, 'San Francisco quality hook missing');
+assert.match(quality, /__siteCtx\?\.quality/, 'Manhattan quality hook missing');
+assert.match(app, /applySiteQuality\(/, 'App must apply quality changes to the embedded city');
+assert.match(app, /SettingsBar|onQualityChange/, 'App must expose the quality settings bar');
+assert.ok(fs.existsSync(path.join(root, 'src/components/SettingsBar.tsx')), 'SettingsBar component missing');
+
+// Loading screen: 2D animated stage, city name, error recovery.
+assert.match(loading, /ld-stage/, 'loading screen must keep its 2D animated stage');
+assert.match(loading, /cityName/, 'loading screen must show the selected city');
+assert.match(loading, /id="ldBody"|id="ldScan"|url\(#ldBody\)/, 'loading car artwork missing');
 
 const manhattan = read('src/world/ManhattanCity.ts');
 assert.match(manhattan, /inner\.queryObstaclesNear\(x, z, localProps, outBarriers\)/, 'embedded Manhattan must keep bridge barrier colliders');

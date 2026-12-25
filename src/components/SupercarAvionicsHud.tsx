@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { TelemetryData, WingStatus } from '../types/game';
 import { MinimapData } from '../world/CityWorld';
+import { QualitySetting } from '../quality';
+import { SettingsBar } from './SettingsBar';
 
 interface Props {
   telemetry: TelemetryData;
@@ -9,6 +11,8 @@ interface Props {
   onToggleWings: () => void;
   onResetVehicle: () => void;
   onRepairVehicle: () => void;
+  quality: QualitySetting;
+  onQualityChange: (q: QualitySetting) => void;
 }
 
 function formatWingStatusLabel(status: WingStatus): string {
@@ -98,6 +102,8 @@ export const SupercarAvionicsHud: React.FC<Props> = ({
   onToggleWings,
   onResetVehicle,
   onRepairVehicle,
+  quality,
+  onQualityChange,
 }) => {
   const [showControls, setShowControls] = useState(() => !isMobile);
   const [showMobileMap, setShowMobileMap] = useState(false);
@@ -361,6 +367,8 @@ export const SupercarAvionicsHud: React.FC<Props> = ({
               {showControls ? '[H] HIDE KEYS' : '[H] KEYS'}
             </button>
           </div>
+
+          <SettingsBar value={quality} onChange={onQualityChange} className="max-w-[calc(100vw-1.25rem)]" />
 
           {showControls && (
             <div className="hud-glass hud-chamfer w-72 p-3 text-xs">

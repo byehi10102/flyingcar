@@ -14,7 +14,7 @@ export function siteCityEnabled(): boolean {
 // `no=` removes BikeNYC's traffic, parked/moving cars, crowds, bike/rider and other heavy or
 // non-city systems so only the detailed city, streets and the player's supercar remain.
 export const SITE_FRAME_PATH =
-  'bikenyc/index.html?ride=1&no=cars,traffic,crowd,bike,ride,tricks,rider.body,rider.motion,' +
+  'bikenyc/index.html?ride=1&no=cars,traffic,crowd,people,bike,ride,tricks,rider.body,rider.motion,' +
   'sound,credits,ui,film,eggs,clutter,rooms,boats,tram,wires';
 
 /**

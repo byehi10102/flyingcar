@@ -1,11 +1,15 @@
 import React from 'react';
 import { CITIES, CityId } from '../cities';
+import { QualitySetting } from '../quality';
+import { SettingsBar } from './SettingsBar';
 
 interface Props {
   onSelect: (city: CityId) => void;
+  quality: QualitySetting;
+  onQualityChange: (q: QualitySetting) => void;
 }
 
-export const CitySelect: React.FC<Props> = ({ onSelect }) => {
+export const CitySelect: React.FC<Props> = ({ onSelect, quality, onQualityChange }) => {
   const base = import.meta.env.BASE_URL || '/';
   return (
     <div className="relative flex h-dvh w-screen flex-col items-center justify-center overflow-hidden bg-[#06090e] px-4 py-6 text-white select-none">
@@ -41,6 +45,7 @@ export const CitySelect: React.FC<Props> = ({ onSelect }) => {
         <p className="font-rajdhani mt-2 max-w-xl text-sm font-medium tracking-wide text-slate-300/90 sm:text-base">
           Full-scale 3D city worlds. Drive, transform and fly anywhere.
         </p>
+        <SettingsBar tone="light" value={quality} onChange={onQualityChange} className="mt-3 sm:mt-4" />
       </header>
 
       <div className="relative z-10 grid w-full max-w-6xl grid-cols-1 gap-4 md:grid-cols-3 md:gap-5">
@@ -88,8 +93,20 @@ export const CitySelect: React.FC<Props> = ({ onSelect }) => {
         ))}
       </div>
 
-      <footer className="font-mono-tech relative z-10 mt-6 text-[10px] tracking-[0.2em] text-slate-500 uppercase sm:mt-8">
-        Click a snapshot to load that city
+      <footer className="font-mono-tech relative z-10 mt-6 flex flex-col items-center gap-1.5 text-center text-[10px] tracking-[0.2em] text-slate-500 uppercase sm:mt-8">
+        <span>Click a snapshot to load that city</span>
+        <span className="max-w-2xl px-4 text-[9px] tracking-[0.12em] text-slate-500/80 normal-case">
+          Toronto city model:{' '}
+          <a
+            href="https://github.com/hhaidar/toronto-simulator"
+            target="_blank"
+            rel="noreferrer"
+            className="text-sky-400/80 underline decoration-sky-400/30 underline-offset-2 hover:text-sky-300"
+          >
+            Based on Toronto by Houssam Haidar
+          </a>{' '}
+          · Manhattan model: BikeNYC · San Francisco model: RideAroundSF
+        </span>
       </footer>
     </div>
   );

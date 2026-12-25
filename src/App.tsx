@@ -11,11 +11,12 @@ import type { CityWorld, MinimapData } from './world/CityWorld';
 import { generateWorldTextures } from './world/ProceduralTextures';
 import { LoadingCar3D } from './components/LoadingCar3D';
 import { CitySelect } from './components/CitySelect';
-import { CityId, cityFromQuery, setCityQuery } from './cities';
+import { CityId, cityFromQuery, setCityQuery, CITIES } from './cities';
 import { siteCityEnabled, setShoreProbe, SITE_FRAME_PATH } from './world/siteCity';
 import { loadSanFranciscoCity, SF_FRAME_PATH, SfSiteWindow } from './world/SanFranciscoCity';
-import { loadTorontoCity } from './world/TorontoCity';
+import { loadTorontoCity, TOR_FRAME_PATH, TorontoSiteWindow } from './world/TorontoCity';
 import { gameToLocal } from './manhattan/world/siteCoords';
+import { QualitySetting, loadQualitySetting, saveQualitySetting, rendererPixelRatio, applySiteQuality } from './quality';
 
 const INITIAL_TELEMETRY: TelemetryData = {
   mode: 'DRIVING',
@@ -89,7 +90,11 @@ export function App() {
   const siteFrameRef = useRef<HTMLIFrameElement | null>(null);
   const [cityId, setCityId] = useState<CityId | null>(() => cityFromQuery());
   const [loadAttempt, setLoadAttempt] = useState(0);
-  const siteCity = cityId === null ? false : cityId === 'sf' ? true : cityId === 'toronto' ? false : siteCityEnabled();
+  const [quality, setQuality] = useState<QualitySetting>(() => loadQualitySetting());
+  const qualityRef = useRef<QualitySetting>(quality);
+  qualityRef.current = quality;
+  const applyMainQualityRef = useRef<((q: QualitySetting) => void) | null>(null);
+  const siteCity = cityId === null ? false : cityId === 'manhattan' ? siteCityEnabled() : true;
   const physicsRef = useRef<PhysicsEngine | null>(null);
   const touchInputRef = useRef<InputState>({
     w: false,
@@ -156,6 +161,17 @@ export function App() {
     });
   }, [cityId]);
 
+  const handleQualityChange = useCallback((q: QualitySetting) => {
+    saveQualitySetting(q);
+    setQuality(q);
+  }, []);
+
+  // Live-apply quality changes to the car renderer and the embedded city engine.
+  useEffect(() => {
+    applyMainQualityRef.current?.(quality);
+    if (cityId) applySiteQuality(cityId, siteFrameRef.current?.contentWindow ?? null, quality);
+  }, [quality, cityId]);
+
   useEffect(() => {
     const coarseMq = window.matchMedia?.('(pointer: coarse)');
     const hoverMq = window.matchMedia?.('(hover: none)');
@@ -210,7 +226,7 @@ export function App() {
           alpha: siteCity,
         });
         renderer.setSize(window.innerWidth, window.innerHeight);
-        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+        renderer.setPixelRatio(rendererPixelRatio(qualityRef.current));
         if (siteCity) renderer.setClearColor(0x000000, 0);
         renderer.shadowMap.enabled = !siteCity;
         renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -235,6 +251,14 @@ export function App() {
           0.65,
           18000
         );
+
+        // Quality setting → car renderer resolution (the city has its own hooks below).
+        let currentQuality = qualityRef.current;
+        applyMainQualityRef.current = (q) => {
+          currentQuality = q;
+          renderer.setPixelRatio(rendererPixelRatio(q));
+          renderer.setSize(window.innerWidth, window.innerHeight);
+        };
 
         // The city renderer runs in the same-origin iframe beneath this canvas.
         // Feed it our camera pose in its world frame so the city streams around the car.
@@ -430,8 +454,12 @@ export function App() {
           }
           cityWorld = sf;
         } else {
-          if (!disposed) setLoading({ text: 'Preparing Toronto model', fraction: 0.04 });
+          // Toronto: built from github.com/hhaidar/toronto-simulator and served from public/toronto.
+          const torWin = siteFrameRef.current?.contentWindow as unknown as TorontoSiteWindow | null;
+          if (!torWin) throw new Error('Toronto city frame unavailable');
+          if (!disposed) setLoading({ text: 'Starting Toronto city engine', fraction: 0.05 });
           const tor = await loadTorontoCity(
+            torWin,
             (text, fraction) => {
               if (!disposed) setLoading({ text, fraction: Math.min(0.94, fraction * 0.94) });
             },
@@ -442,7 +470,6 @@ export function App() {
             renderer.dispose();
             return;
           }
-          scene.add(tor.group);
           cityWorld = tor;
         }
 
@@ -592,6 +619,7 @@ export function App() {
             await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
             await new Promise<void>((resolve) => setTimeout(resolve, 350));
           }
+          applySiteQuality(cityId, siteFrameRef.current?.contentWindow ?? null, qualityRef.current);
         }
         setLoading(null);
 
@@ -732,6 +760,7 @@ export function App() {
         const onResize = () => {
           camera.aspect = window.innerWidth / window.innerHeight;
           camera.updateProjectionMatrix();
+          renderer.setPixelRatio(rendererPixelRatio(currentQuality));
           renderer.setSize(window.innerWidth, window.innerHeight);
         };
 
@@ -829,6 +858,7 @@ export function App() {
 
         cleanup = () => {
           cancelAnimationFrame(animationFrameId);
+          applyMainQualityRef.current = null;
           window.removeEventListener('keydown', onKeyDown);
           window.removeEventListener('keyup', onKeyUp);
           window.removeEventListener('resize', onResize);
@@ -861,17 +891,23 @@ export function App() {
     };
   }, [cityId, WORLD_BUILD_REV, loadAttempt]);
 
-  if (!cityId) return <CitySelect onSelect={handleSelectCity} />;
+  if (!cityId) {
+    return <CitySelect onSelect={handleSelectCity} quality={quality} onQualityChange={handleQualityChange} />;
+  }
+
+  const framePath = cityId === 'sf' ? SF_FRAME_PATH : cityId === 'toronto' ? TOR_FRAME_PATH : SITE_FRAME_PATH;
+  const frameTitle = cityId === 'sf' ? 'San Francisco city' : cityId === 'toronto' ? 'Toronto city' : 'BikeNYC city';
+  const cityName = CITIES.find((c) => c.id === cityId)?.name ?? cityId;
 
   return (
     <div className="relative h-dvh w-screen overflow-hidden bg-black select-none">
-      {/* Real city renderer: BikeNYC Manhattan or RideAroundSF San Francisco */}
+      {/* Real city renderer: BikeNYC Manhattan, RideAroundSF San Francisco or Toronto Simulator */}
       {siteCity && (
         <iframe
           key={`${cityId}-${loadAttempt}`}
           ref={siteFrameRef}
-          src={`${import.meta.env.BASE_URL || '/'}${cityId === 'sf' ? SF_FRAME_PATH : SITE_FRAME_PATH}`}
-          title={cityId === 'sf' ? 'San Francisco city' : 'BikeNYC city'}
+          src={`${import.meta.env.BASE_URL || '/'}${framePath}`}
+          title={frameTitle}
           aria-hidden="true"
           tabIndex={-1}
           className="pointer-events-none absolute inset-0 z-0 h-full w-full border-0"
@@ -888,6 +924,8 @@ export function App() {
         onToggleWings={handleToggleWings}
         onResetVehicle={handleResetVehicle}
         onRepairVehicle={handleRepairVehicle}
+        quality={quality}
+        onQualityChange={handleQualityChange}
       />
 
       {/* Auto-detected Mobile/Tablet Controls: Left WASD + Green Transform, Right Blue Brake + Arrows */}
@@ -907,6 +945,7 @@ export function App() {
           error={loading.error}
           onBack={handleBackToCitySelect}
           onRetry={handleRetryCity}
+          cityName={cityName}
         />
       )}
     </div>

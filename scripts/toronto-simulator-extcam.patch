@@ -1,0 +1,18 @@
+﻿diff --git a/src/app/player.ts b/src/app/player.ts
+index 90e9402..e61a9e1 100644
+--- a/src/app/player.ts
++++ b/src/app/player.ts
+@@ -174,7 +174,12 @@ export class Player {
+   /** Place the PlayCanvas camera. */
+   apply(cam: pc.Entity): void {
+     if (this.mode === 'tour' || this.mode === 'drive') return;
+-    if (this.mode === 'fly') { cam.setPosition(this.x, this.y, this.z); cam.setEulerAngles((this.pitch * 180) / Math.PI, (this.yaw * 180) / Math.PI, 0); return; }
++    if (this.mode === 'fly') {
++      // AERO-V12 patch: the game's chase camera can drive the free camera (fly mode) from outside.
++      const ext = (globalThis as unknown as { __extCam?: { x: number; y: number; z: number; yaw: number; pitch: number } }).__extCam;
++      if (ext) { cam.setPosition(ext.x, ext.y, ext.z); cam.setEulerAngles((ext.pitch * 180) / Math.PI, (ext.yaw * 180) / Math.PI, 0); return; }
++      cam.setPosition(this.x, this.y, this.z); cam.setEulerAngles((this.pitch * 180) / Math.PI, (this.yaw * 180) / Math.PI, 0); return;
++    }
+     const amp = this.running ? 0.034 : 0.017, up = Math.abs(Math.sin(this.bob)) * amp * this.lean, side = Math.sin(this.bob) * amp * 0.55 * this.lean, c = Math.cos(this.yaw), s = Math.sin(this.yaw);
+     cam.setPosition(this.x + c * side, this.feet + this.eye + up - this.dip + this.shiver(0), this.z - s * side);
+     cam.setEulerAngles((this.pitch * 180) / Math.PI, (this.yaw * 180) / Math.PI, -Math.sin(this.bob) * 0.18 * this.lean + this.shiver(1) * 9);

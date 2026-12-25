@@ -1,5 +1,12 @@
 # Toronto (toronto.formandelement.com) — REA findings
 
+> Note (2026-12-25): Toronto now runs the actual engine built from
+> https://github.com/hhaidar/toronto-simulator (pinned commit, built into `public/toronto/`).
+> See `docs/toronto-simulator-reference.md` for the source-level reference guide and
+> `docs/mirror-verification.md` for verification. The notes below were REA findings on the live
+> site and remain accurate for weather/time-of-day logic and NPC behaviour; some internal names
+> moved in the newer source (the new repo exposes `window.__sim` directly).
+
 Investigated with REA (`inspect_web_page`, `analyze_web_bundle`) plus live WebGPU runtime
 inspection, and by reading the shipped `f/main.<hash>.js` bundle. The game is a custom
 WebGPU engine; there is no source map or external API.

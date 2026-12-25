@@ -1,6 +1,26 @@
-# Agent TODO - NYC City/World Overhaul
+# Agent TODO - City/World Overhaul
 
-## Current goal: use the imported real-data Manhattan model as the 3D city, drivable with the same supercar controls
+## Current goal: real Toronto model from GitHub, verified mirrors, quality bar, 2D loader
+
+### Done (2026-12-25)
+- [x] Toronto is built from https://github.com/hhaidar/toronto-simulator (commit `473a7c48…`, `scripts/build-toronto-site.mjs`) into `public/toronto/` (1,749 files, 304 MB); old local `toronto-city.bin` model and generator removed
+- [x] One upstream patch only: `src/app/player.ts` fly-mode camera follows `window.__extCam` (`scripts/toronto-simulator-extcam.patch`); game camera sync, loading progress from `__sim.state.{loading,loadingLabel}`, district names from `__sim.state` (`SHERATON CENTRE — QUEEN ST W`), minimap from `world.streets.edges`
+- [x] City-only mode (`TorontoCity.disableNpcs()`): peds/vehicles 573/327 → 0/0, draws 824 → 579; verified in-game on Queen St W at City Hall
+- [x] Quality settings bar (Auto default / Performance / Balanced / Ultra) in HUD + city picker, persisted in `localStorage` (`aero.quality`), live per engine (`src/quality.ts`): car DPR, BikeNYC `quality.ratio` + resize, RideAroundSF `scoot.ctx.governor.pick/burn`, Toronto `sim.setQuality` — all four verified live in headless Chrome
+- [x] Loading screen redesigned: evergreen 2D SVG/CSS blueprint supercar stage (scanner, wheels, speed lines, road dashes), city name, status, shimmer progress bar, error card; no WebGL
+- [x] Mirrors verified (`docs/mirror-verification.md`): SF 2,254/2,254 tiles + 57/57 referenced assets; Manhattan 802-entry manifest with only disabled-feature files absent (audio, phone, people/colour.avif); both load in-game with zero missing requests; REA `inspect_web_page` evidence for the SF game page
+- [x] Live SF drift noted: live site now serves `assets/index-XewMsw2v.js` vs mirrored Dec-23 `index-CO8NRnMx.js`; direct access blocked by ISP at check time, mirror not re-downloaded
+- [x] `docs/toronto-simulator-reference.md`: NPCs, pedestrians, cars/streetcars, weather, time of day, seasons, audio, quality, known limits; attribution "Based on Toronto by Houssam Haidar" added to picker/README; `vercel.json` immutable caching
+- [x] `tsc --noEmit` + `vite build` pass; in-game screenshots: Toronto, San Francisco, Manhattan, loading screen, picker
+
+### Follow-ups
+- [ ] Re-mirror SF from the current live build when network access allows (compare `world/index.json`)
+- [ ] Optional: re-enable Toronto people/traffic behind a toggle (see `docs/toronto-simulator-reference.md` for the exact switches + collision caveats)
+- [ ] Optional: trim `public/toronto/f/audio` (9.8 MB) / loading film (~4 MB) if repo size matters
+
+---
+
+## Previous goal: use the imported real-data Manhattan model as the 3D city, drivable with the same supercar controls
 
 ### Port real Manhattan (manhattan-open-world-environment.zip)
 - [x] Copy model modules + dataset into `src/manhattan/{world,data}` (roads, buildings, terrain, landmarks, props, collision, materials, hoods)
