@@ -72,8 +72,10 @@ export class ManhattanCity implements CityWorld {
 
   public update(dt: number, focus?: THREE.Vector3): void {
     G.uTime.value += dt;
-    if (focus && !this.embedded) {
-      const budget = this.inner.pendingNear() > 0 ? 16.0 : this.inner.tasks.length > 0 ? 6.0 : 1.6;
+    if (focus) {
+      // Even when BikeNYC draws the city, the local road chunks carry the bridge barrier
+      // colliders the site does not provide; build just the nearby ones.
+      const budget = this.embedded ? 5.0 : this.inner.pendingNear() > 0 ? 16.0 : this.inner.tasks.length > 0 ? 6.0 : 1.6;
       this.inner.update(focus, budget);
     }
   }
@@ -164,7 +166,8 @@ export class ManhattanCity implements CityWorld {
     outBarriers: Array<{ arr: number[]; idx: number }>,
   ): void {
     if (this.embedded && this.obstacles) {
-      outBarriers.length = 0;
+      const localProps: PropCollider[] = [];
+      this.inner.queryObstaclesNear(x, z, localProps, outBarriers);
       this.obstacles.query(x, z, outProps);
       return;
     }

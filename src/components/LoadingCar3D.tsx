@@ -10,14 +10,28 @@ const CSS = `
 @media (prefers-reduced-motion:reduce){.ld-car,.ld-wheel,.ld-line{animation:none}}
 `;
 
-export function LoadingCar3D({ text, fraction, error }: { text: string; fraction: number; error?: string }) {
+export function LoadingCar3D({
+  text,
+  fraction,
+  error,
+  onBack,
+  onRetry,
+}: {
+  text: string;
+  fraction: number;
+  error?: string;
+  onBack?: () => void;
+  onRetry?: () => void;
+}) {
   const f = Math.max(0, Math.min(1, fraction));
   return (
-    <div className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-8 overflow-hidden bg-[#04060a] px-6 select-none">
+    <div className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-4 overflow-y-auto bg-[#04060a] px-5 py-6 select-none sm:gap-8 sm:px-6">
       <style>{CSS}</style>
-      <div className="font-orbitron text-lg font-bold tracking-[0.08em] text-white sm:text-2xl">SUPERCAR LOADING BAY</div>
-      <div className="relative w-full max-w-sm">
-        {[22, 48, 74].map((top, i) => (
+      <div className="font-orbitron text-center text-base font-bold tracking-[0.08em] text-white sm:text-2xl">
+        SUPERCAR LOADING BAY
+      </div>
+      <div className="relative w-full max-w-sm shrink-0">
+        {!error && [22, 48, 74].map((top, i) => (
           <span key={top} className="ld-line" style={{ top: `${top}%`, width: 40 + i * 14, animationDelay: `${i * 0.35}s` }} />
         ))}
         <svg viewBox="0 0 240 90" className="ld-car relative w-full" aria-hidden="true">
@@ -32,15 +46,39 @@ export function LoadingCar3D({ text, fraction, error }: { text: string; fraction
           ))}
         </svg>
       </div>
-      <div className="w-full max-w-sm">
-        <div className="mb-2 flex justify-between font-rajdhani text-sm font-bold text-sky-200">
+      <div className="w-full max-w-sm shrink-0">
+        <div className="mb-2 flex justify-between gap-3 font-rajdhani text-sm font-bold text-sky-200">
           <span>{text}</span>
           <span>{Math.round(f * 100)}%</span>
         </div>
         <div className="h-1.5 overflow-hidden rounded-full bg-white/10">
           <div className="h-full origin-left bg-sky-400 transition-transform duration-300" style={{ transform: `scaleX(${f})` }} />
         </div>
-        {error && <div className="mt-3 text-center text-xs text-red-300">{error}</div>}
+        {error && (
+          <div className="mt-3 flex flex-col items-center gap-3 text-center">
+            <div className="max-w-md text-xs leading-relaxed text-red-300">{error}</div>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              {onRetry && (
+                <button
+                  type="button"
+                  onClick={onRetry}
+                  className="rounded-lg border border-sky-400/70 bg-sky-500/20 px-4 py-2 font-rajdhani text-xs font-bold tracking-wider text-sky-100 uppercase active:scale-95"
+                >
+                  Try again
+                </button>
+              )}
+              {onBack && (
+                <button
+                  type="button"
+                  onClick={onBack}
+                  className="rounded-lg border border-white/25 bg-white/10 px-4 py-2 font-rajdhani text-xs font-bold tracking-wider text-slate-100 uppercase active:scale-95"
+                >
+                  Choose another city
+                </button>
+              )}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

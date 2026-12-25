@@ -96,10 +96,11 @@ const DualAxisJoystick: React.FC<DualAxisPadProps> = ({
       const { x: cx, y: cy, maxR } = centerRef.current;
       const rawX = clientX - cx;
       const rawY = clientY - cy;
-      const horizontal = Math.abs(rawX) >= Math.abs(rawY);
-      const magnitude = Math.min(horizontal ? Math.abs(rawX) : Math.abs(rawY), maxR);
-      const dx = horizontal ? Math.sign(rawX) * magnitude : 0;
-      const dy = horizontal ? 0 : Math.sign(rawY) * magnitude;
+      // Clamp inside the ring but keep both axes so diagonals (W+D, S+A, ...) work.
+      const len = Math.hypot(rawX, rawY);
+      const scale = len > maxR ? maxR / len : 1;
+      const dx = rawX * scale;
+      const dy = rawY * scale;
 
       applyPuckOffset(dx, dy, true);
 
@@ -238,8 +239,14 @@ const DualAxisJoystick: React.FC<DualAxisPadProps> = ({
       <div
         ref={baseRef}
         onContextMenu={(e) => e.preventDefault()}
-        style={{ touchAction: 'none', WebkitTouchCallout: 'none', WebkitUserSelect: 'none' }}
-        className={`relative flex h-[76px] w-[76px] items-center justify-center rounded-full border bg-slate-950/65 backdrop-blur-md transition-colors duration-150 ${ringGlow}`}
+        style={{
+          touchAction: 'none',
+          WebkitTouchCallout: 'none',
+          WebkitUserSelect: 'none',
+          width: 'var(--mc-stick)',
+          height: 'var(--mc-stick)',
+        }}
+        className={`relative flex shrink-0 items-center justify-center rounded-full border bg-slate-950/65 backdrop-blur-md transition-colors duration-150 ${ringGlow}`}
         aria-label={subtitle}
       >
         {/* Subtle inner crosshair & range ring */}
@@ -282,8 +289,10 @@ const DualAxisJoystick: React.FC<DualAxisPadProps> = ({
           ref={puckRef}
           style={{
             transition: engaged ? 'none' : 'transform 120ms cubic-bezier(0.22, 1, 0.36, 1)',
+            width: 'var(--mc-puck)',
+            height: 'var(--mc-puck)',
           }}
-          className={`pointer-events-none relative flex h-8 w-8 items-center justify-center rounded-full border ${
+          className={`pointer-events-none relative flex items-center justify-center rounded-full border ${
             engaged
               ? accentColor === 'cyan'
                 ? 'border-sky-300/90 bg-gradient-to-b from-slate-700 via-slate-800 to-slate-900 shadow-[0_0_12px_rgba(56,189,248,0.55),inset_0_1px_2px_rgba(255,255,255,0.28)]'
@@ -291,7 +300,7 @@ const DualAxisJoystick: React.FC<DualAxisPadProps> = ({
               : 'border-white/25 bg-gradient-to-b from-slate-700/95 via-slate-800/95 to-slate-950/95 shadow-[0_4px_10px_rgba(0,0,0,0.65),inset_0_1px_2px_rgba(255,255,255,0.2)]'
           }`}
         >
-          <div className="h-3.5 w-3.5 rounded-full border border-white/15 bg-slate-900/80 shadow-inner" />
+          <div style={{ width: '42%', height: '42%' }} className="rounded-full border border-white/15 bg-slate-900/80 shadow-inner" />
         </div>
       </div>
 
@@ -437,8 +446,11 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
         paddingBottom: 'max(14px, calc(env(safe-area-inset-bottom, 0px) + 8px))',
         paddingLeft: 'max(10px, env(safe-area-inset-left, 0px))',
         paddingRight: 'max(10px, env(safe-area-inset-right, 0px))',
+        ['--mc-stick' as string]: 'clamp(56px, 14vmin, 92px)',
+        ['--mc-puck' as string]: 'clamp(22px, 5.6vmin, 38px)',
+        ['--mc-btn' as string]: 'clamp(34px, 8.6vmin, 56px)',
       }}
-      className="pointer-events-none fixed inset-x-0 bottom-0 z-25 flex items-end justify-between select-none"
+      className="pointer-events-none fixed inset-x-0 bottom-0 z-[25] flex items-end justify-between select-none"
     >
       {/* =====================================================================
           LEFT SIDE: COMPACT WASD JOYSTICK + SMALL GREEN TRANSFORM JOYCON
@@ -466,9 +478,14 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
               setTransformPressed(true);
               onToggleWings();
             }}
-            style={{ touchAction: 'none', WebkitTouchCallout: 'none' }}
+            style={{
+              touchAction: 'none',
+              WebkitTouchCallout: 'none',
+              width: 'var(--mc-btn)',
+              height: 'var(--mc-btn)',
+            }}
             aria-label="Transform Wings"
-            className={`relative flex h-[42px] w-[42px] items-center justify-center rounded-full border-[1.5px] transition-all duration-100 ${
+            className={`relative flex shrink-0 items-center justify-center rounded-full border-[1.5px] transition-all duration-100 ${
               transformPressed
                 ? 'scale-95 border-emerald-200 bg-emerald-500/45 shadow-[0_0_18px_rgba(16,185,129,0.85)]'
                 : wingsDeployedOrDeploying
@@ -477,7 +494,8 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
             } backdrop-blur-md`}
           >
             <div
-              className={`flex h-[30px] w-[30px] flex-col items-center justify-center rounded-full border transition-transform duration-100 ${
+              style={{ width: 'calc(var(--mc-btn) - 12px)', height: 'calc(var(--mc-btn) - 12px)' }}
+              className={`flex flex-col items-center justify-center rounded-full border transition-transform duration-100 ${
                 transformPressed
                   ? 'scale-95 border-emerald-100 bg-gradient-to-b from-emerald-400 to-emerald-600 text-slate-950'
                   : wingsDeployedOrDeploying
@@ -523,16 +541,22 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
               touchInputRef.current.space = true;
               setBrakePressed(true);
             }}
-            style={{ touchAction: 'none', WebkitTouchCallout: 'none' }}
+            style={{
+              touchAction: 'none',
+              WebkitTouchCallout: 'none',
+              width: 'var(--mc-btn)',
+              height: 'var(--mc-btn)',
+            }}
             aria-label="Brakes"
-            className={`relative flex h-[42px] w-[42px] items-center justify-center rounded-full border-[1.5px] transition-all duration-100 ${
+            className={`relative flex shrink-0 items-center justify-center rounded-full border-[1.5px] transition-all duration-100 ${
               brakePressed
                 ? 'scale-95 border-sky-200 bg-blue-500/50 shadow-[0_0_18px_rgba(59,130,246,0.85)]'
                 : 'border-blue-400/80 bg-blue-950/70 shadow-[0_4px_14px_rgba(0,0,0,0.55)]'
             } backdrop-blur-md`}
           >
             <div
-              className={`flex h-[30px] w-[30px] flex-col items-center justify-center rounded-full border transition-transform duration-100 ${
+              style={{ width: 'calc(var(--mc-btn) - 12px)', height: 'calc(var(--mc-btn) - 12px)' }}
+              className={`flex flex-col items-center justify-center rounded-full border transition-transform duration-100 ${
                 brakePressed
                   ? 'scale-95 border-sky-100 bg-gradient-to-b from-sky-400 to-blue-600 text-slate-950'
                   : 'border-blue-400/85 bg-gradient-to-b from-blue-500/95 to-blue-800/95 text-sky-50'

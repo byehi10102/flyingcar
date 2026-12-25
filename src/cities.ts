@@ -45,3 +45,12 @@ export function cityFromQuery(): CityId | null {
   if (c === 'manhattan' || c === 'nyc') return 'manhattan';
   return null;
 }
+
+/** Keeps the chosen city in the URL so a reload or crash lands back in that city, not the picker. */
+export function setCityQuery(id: CityId | null): void {
+  if (typeof location === 'undefined' || !window.history?.replaceState) return;
+  const url = new URL(location.href);
+  if (id) url.searchParams.set('city', id);
+  else url.searchParams.delete('city');
+  history.replaceState(null, '', url.pathname + url.search + url.hash);
+}

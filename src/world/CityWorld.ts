@@ -20,6 +20,8 @@ export interface CityWorld {
   readonly spawn: { x: number; y: number; z: number; heading: number };
   readonly minimap: MinimapData;
   readonly waterY: number;
+  /** Optional overlay geometry drawn by the game renderer (e.g. tunnel interiors). */
+  readonly extraVisual?: THREE.Object3D | null;
 
   update(dt: number, focus?: THREE.Vector3): void;
   isWaterAt(x: number, z: number): boolean;

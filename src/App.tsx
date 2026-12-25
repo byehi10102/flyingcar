@@ -11,7 +11,7 @@ import type { CityWorld, MinimapData } from './world/CityWorld';
 import { generateWorldTextures } from './world/ProceduralTextures';
 import { LoadingCar3D } from './components/LoadingCar3D';
 import { CitySelect } from './components/CitySelect';
-import { CityId, cityFromQuery } from './cities';
+import { CityId, cityFromQuery, setCityQuery } from './cities';
 import { siteCityEnabled, setShoreProbe, SITE_FRAME_PATH } from './world/siteCity';
 import { loadSanFranciscoCity, SF_FRAME_PATH, SfSiteWindow } from './world/SanFranciscoCity';
 import { loadTorontoCity, TOR_FRAME_PATH, TorontoSiteWindow } from './world/TorontoCity';
@@ -88,6 +88,7 @@ export function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const siteFrameRef = useRef<HTMLIFrameElement | null>(null);
   const [cityId, setCityId] = useState<CityId | null>(() => cityFromQuery());
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const siteCity = cityId === null ? false : cityId === 'sf' || cityId === 'toronto' ? true : siteCityEnabled();
   const physicsRef = useRef<PhysicsEngine | null>(null);
   const touchInputRef = useRef<InputState>({
@@ -119,7 +120,9 @@ export function App() {
   });
 
   const handleSelectCity = useCallback((id: CityId) => {
+    setCityQuery(id);
     setMinimap(null);
+    setLoadAttempt((n) => n + 1);
     setLoading({
       text:
         id === 'sf'
@@ -131,6 +134,27 @@ export function App() {
     });
     setCityId(id);
   }, []);
+
+  const handleBackToCitySelect = useCallback(() => {
+    setCityQuery(null);
+    setMinimap(null);
+    setLoading(null);
+    setCityId(null);
+  }, []);
+
+  const handleRetryCity = useCallback(() => {
+    if (!cityId) return;
+    setLoadAttempt((n) => n + 1);
+    setLoading({
+      text:
+        cityId === 'sf'
+          ? 'Restarting San Francisco model'
+          : cityId === 'toronto'
+            ? 'Restarting Toronto model'
+            : 'Restarting real Manhattan dataset',
+      fraction: 0.02,
+    });
+  }, [cityId]);
 
   useEffect(() => {
     const coarseMq = window.matchMedia?.('(pointer: coarse)');
@@ -456,6 +480,8 @@ export function App() {
 
         const shadowFlatQ = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
         const shadowEuler = new THREE.Euler();
+
+        if (cityWorld.extraVisual) scene.add(cityWorld.extraVisual);
 
         // 5. Initialize Physics Engine (WASD / Space / F / Q / R / arrows)
         const physics = new PhysicsEngine(supercar, cityWorld, scene, camera);
@@ -829,7 +855,7 @@ export function App() {
       setShoreProbe(null);
       cleanup?.();
     };
-  }, [cityId, WORLD_BUILD_REV]);
+  }, [cityId, WORLD_BUILD_REV, loadAttempt]);
 
   if (!cityId) return <CitySelect onSelect={handleSelectCity} />;
 
@@ -838,6 +864,7 @@ export function App() {
       {/* Real city renderer: BikeNYC Manhattan or RideAroundSF San Francisco */}
       {siteCity && (
         <iframe
+          key={`${cityId}-${loadAttempt}`}
           ref={siteFrameRef}
           src={`${import.meta.env.BASE_URL || '/'}${
             cityId === 'sf' ? SF_FRAME_PATH : cityId === 'toronto' ? TOR_FRAME_PATH : SITE_FRAME_PATH
@@ -871,7 +898,15 @@ export function App() {
       )}
 
       {/* Hyper-real 3D supercar loading bay */}
-      {loading && <LoadingCar3D text={loading.text} fraction={loading.fraction} error={loading.error} />}
+      {loading && (
+        <LoadingCar3D
+          text={loading.text}
+          fraction={loading.fraction}
+          error={loading.error}
+          onBack={handleBackToCitySelect}
+          onRetry={handleRetryCity}
+        />
+      )}
     </div>
   );
 }

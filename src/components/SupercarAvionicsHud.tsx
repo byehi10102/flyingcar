@@ -267,7 +267,7 @@ export const SupercarAvionicsHud: React.FC<Props> = ({
           style={{
             marginBottom: isWideMobile
               ? 'max(14px, calc(env(safe-area-inset-bottom, 0px) + 8px))'
-              : 'calc(max(14px, env(safe-area-inset-bottom, 0px) + 8px) + 88px)',
+              : 'calc(max(14px, calc(env(safe-area-inset-bottom, 0px) + 8px)) + clamp(56px, 14vmin, 92px) + 22px)',
           }}
           className="mx-auto flex items-center justify-center"
         >

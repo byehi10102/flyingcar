@@ -456,6 +456,11 @@ export async function loadTorontoCity(
     onProgress(text, f);
   };
   emit('Starting Toronto city engine', 0.05);
+  if (typeof navigator !== 'undefined' && !('gpu' in navigator)) {
+    throw new Error(
+      'Toronto needs a WebGPU-capable browser (Chrome, Edge or Safari 26+). Try another browser or choose another city.'
+    );
+  }
 
   let ready = false;
   while (!isDisposed() && performance.now() - start < 240000) {
@@ -468,8 +473,13 @@ export async function loadTorontoCity(
     }
     let hudText = '';
     try { hudText = siteWin.document.getElementById('hud')?.textContent ?? ''; } catch { /* ignore */ }
-    if (/WebGPU|couldn.t be loaded|went wrong/i.test(hudText)) {
-      throw new Error(hudText.trim().slice(0, 180) || 'Toronto city could not start');
+    if (
+      /WebGPU|couldn.t be loaded|can.t draw|can.t be drawn|couldn.t draw|couldn.t be drawn|went wrong|graphics chip|page was closed|memory ran out/i.test(
+        hudText
+      )
+    ) {
+      const msg = hudText.replace(/\s+/g, ' ').trim().slice(0, 220);
+      throw new Error(msg || 'Toronto city could not start. It needs a WebGPU-capable browser.');
     }
     if (boot?.state) {
       const l = Math.max(0, Math.min(1, Number(boot.state.loading) || 0));
@@ -484,7 +494,11 @@ export async function loadTorontoCity(
 
   if (isDisposed()) return null;
   const sim = siteWin.__sim;
-  if (!ready || !sim) return null;
+  if (!ready || !sim) {
+    throw new Error(
+      'Toronto city did not finish loading within 4 minutes. It needs a WebGPU-capable browser and enough free memory.'
+    );
+  }
   const city = new TorontoCity(sim);
   emit('Ready', 1);
   return city;

@@ -44,7 +44,13 @@ for (const [name, min] of [['manhattan.jpg', 10000], ['sanfrancisco.jpg', 10000]
 }
 
 const src = fs.readFileSync(path.join(root, 'src', 'world', 'SanFranciscoCity.ts'), 'utf8');
-assert.match(src, /skip=journey,rider,sound,guide,phone,cars,people,wheels,cab,camps,wear,tags,market,life,trail,yards,fuel,cablecar,streetcar/);
+assert.match(src, /skip=journey,rider,sound,guide,phone,cars,people,wheels,cab,camps,wear,tags,market,life,trail,yards,fuel,freeway/);
+assert.match(src, /fixYerbaTunnel/);
+assert.match(src, /collideGuard/);
+assert.match(src, /collideBridge/);
+assert.match(src, /buildTunnelOverlay/);
+assert.match(src, /nearBridgeDeck/);
+assert.match(src, /r\.kind !== 'tree'/);
 assert.match(src, /sf\/index\.html\?skip=/);
 assert.match(src, /radius\.near = Math\.max\(this\.world\.radius\.near \?\? 0, 420\)/);
 assert.match(src, /focusVelX/);
