@@ -4,13 +4,14 @@ import { PropCollider } from '../manhattan/world/props';
 
 /**
  * Toronto city rendered and simulated entirely from the bundled local model
- * (`public/models/toronto-city.bin`, generated from the Toronto open-data packs).
+ * (`public/models/toronto-city.bin`) plus the bundled Toronto texture pack.
  * No iframe, no WebGPU: plain Three.js WebGL so it works on Safari and mobile too.
  */
 
 export const TOR_SPAWN = { x: -15.2, z: -536.98, yaw: -1.575 };
 const WATER_Y = 0;
 const CELL = 64;
+const TEX_BASE = 'toronto/f/small/textures/pack/';
 
 interface TorSection {
   off: number;
@@ -42,6 +43,18 @@ interface ElevEdge {
   width: number;
   x0: number; z0: number; x1: number; z1: number;
 }
+type TorTextures = Record<string, THREE.Texture>;
+
+const LAYER_TEX: Array<[string, string, number]> = [
+  ['land', 'grass_b.e1893f3f.webp', 2],
+  ['road', 'asphalt_worn_a.2c0881d3.webp', 3],
+  ['lot', 'asphalt_worn_b.f331709c.webp', 3],
+  ['grass', 'grass_a.243acd29.webp', 2],
+  ['plaza', 'pavers_granite_a.3ff94b8c.webp', 2.4],
+  ['sidewalk', 'concrete_a.4770f1fb.webp', 2],
+  ['deck', 'asphalt_a.ef2a1463.webp', 2],
+  ['skirt', 'concrete_wall_a.d25a37f6.webp', 2.7],
+];
 
 export class TorontoCity implements CityWorld {
   public readonly group = new THREE.Group();
@@ -76,7 +89,7 @@ export class TorontoCity implements CityWorld {
   private readonly waterHit = { x: NaN, z: NaN, v: false };
   private readonly districtCell: [number, number, string] = [1e9, 1e9, 'TORONTO'];
 
-  constructor(buffer: ArrayBuffer, progress?: (label: string, fraction: number) => void) {
+  constructor(buffer: ArrayBuffer, textures: TorTextures, progress?: (label: string, fraction: number) => void) {
     const dv = new DataView(buffer);
     const hdrLen = dv.getUint32(0, true);
     this.hdr = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 4, hdrLen))) as TorHeader;
@@ -94,7 +107,7 @@ export class TorontoCity implements CityWorld {
     this.u32 = (name) => view(name) as Uint32Array;
     this.u8 = (name) => view(name) as Uint8Array;
 
-    progress?.('Laying out Toronto streets', 0.15);
+    progress?.('Laying out Toronto streets', 0.2);
     this.ringPts = this.f32('cRings');
     this.ringOff = this.u32('cOff');
     this.ringY0 = this.f32('cY0');
@@ -109,17 +122,11 @@ export class TorontoCity implements CityWorld {
     this.elevIndex = this.u32('eElevOff');
     this.buildElevatedEdges();
 
-    const sx = TOR_SPAWN.x, sz = TOR_SPAWN.z;
-    this.spawn = {
-      x: sx,
-      y: 0,
-      z: sz,
-      heading: TOR_SPAWN.yaw,
-    };
+    this.spawn = { x: TOR_SPAWN.x, y: 0, z: TOR_SPAWN.z, heading: TOR_SPAWN.yaw };
 
-    progress?.('Raising Toronto buildings', 0.5);
-    this.buildVisuals();
-    progress?.('Painting the Toronto minimap', 0.85);
+    progress?.('Raising Toronto buildings', 0.55);
+    this.buildVisuals(textures);
+    progress?.('Painting the Toronto minimap', 0.9);
     this.minimap = this.buildMinimap();
   }
 
@@ -183,60 +190,114 @@ export class TorontoCity implements CityWorld {
 
   // ------------------------------------------------------------------ visuals
 
-  private buildVisuals(): void {
+  private buildVisuals(tex: TorTextures): void {
     const group = this.group;
     group.name = 'toronto-city';
 
-    // Ground surfaces (layered polygons: land, lake, roads, lots, grass, plazas, sidewalks).
-    const sPos = this.f32('sPos'), sCol = this.u8('sCol'), sIdx = this.u32('sIdx');
-    const sGeo = new THREE.BufferGeometry();
-    sGeo.setAttribute('position', new THREE.BufferAttribute(sPos, 3));
-    sGeo.setAttribute('color', new THREE.BufferAttribute(sCol, 3, true));
-    sGeo.setIndex(new THREE.BufferAttribute(sIdx, 1));
-    sGeo.computeVertexNormals();
-    sGeo.computeBoundingSphere();
-    const sMat = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
-    const surfaces = new THREE.Mesh(sGeo, sMat);
-    surfaces.name = 'toronto-ground';
-    surfaces.receiveShadow = true;
-    group.add(surfaces);
+    // Ground layers, each with its own real texture (from the bundled Toronto texture pack).
+    for (const [layer, , metres] of LAYER_TEX) {
+      const pos = this.f32(`s_${layer}_pos`);
+      const idx = this.u32(`s_${layer}_idx`);
+      if (!pos.length || !idx.length) continue;
+      const uv = this.f32(`s_${layer}_uv`);
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+      geo.setIndex(new THREE.BufferAttribute(idx, 1));
+      geo.computeVertexNormals();
+      geo.computeBoundingSphere();
+      const map = tex[layer];
+      if (map) map.repeat.set(1 / metres, 1 / metres);
+      const mat = new THREE.MeshLambertMaterial({ map: map || null, color: map ? 0xffffff : 0x7b7d78, side: THREE.DoubleSide });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.name = `toronto-${layer}`;
+      mesh.receiveShadow = true;
+      group.add(mesh);
+    }
 
-    // Buildings: textured facade walls + flat roofs.
-    const wPos = this.f32('wPos'), wUv = this.f32('wUv'), wCol = this.u8('wCol'), wIdx = this.u32('wIdx');
-    const wGeo = new THREE.BufferGeometry();
-    wGeo.setAttribute('position', new THREE.BufferAttribute(wPos, 3));
-    wGeo.setAttribute('uv', new THREE.BufferAttribute(wUv, 2));
-    wGeo.setAttribute('color', new THREE.BufferAttribute(wCol, 3, true));
-    wGeo.setIndex(new THREE.BufferAttribute(wIdx, 1));
-    wGeo.computeVertexNormals();
-    wGeo.computeBoundingSphere();
-    const facade = makeFacadeTexture();
-    const wallMat = new THREE.MeshLambertMaterial({ map: facade, vertexColors: true, side: THREE.DoubleSide });
-    const walls = new THREE.Mesh(wGeo, wallMat);
-    walls.name = 'toronto-buildings';
-    walls.receiveShadow = true;
-    group.add(walls);
+    // Lake water surface (textured lake polygons are flat colour).
+    {
+      const pos = this.f32('s_water_pos'), idx = this.u32('s_water_idx');
+      if (pos.length && idx.length) {
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+        geo.setIndex(new THREE.BufferAttribute(idx, 1));
+        geo.computeVertexNormals();
+        geo.computeBoundingSphere();
+        const mesh = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ color: 0x2b5c78, side: THREE.DoubleSide }));
+        mesh.name = 'toronto-lake';
+        group.add(mesh);
+      }
+    }
 
-    const rPos = this.f32('rPos'), rCol = this.u8('rCol'), rIdx = this.u32('rIdx');
-    const rGeo = new THREE.BufferGeometry();
-    rGeo.setAttribute('position', new THREE.BufferAttribute(rPos, 3));
-    rGeo.setAttribute('color', new THREE.BufferAttribute(rCol, 3, true));
-    rGeo.setIndex(new THREE.BufferAttribute(rIdx, 1));
-    rGeo.computeVertexNormals();
-    rGeo.computeBoundingSphere();
-    const roofs = new THREE.Mesh(rGeo, new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }));
-    roofs.name = 'toronto-roofs';
-    group.add(roofs);
+    // Road markings (lane lines, dashes, crosswalks) painted just above the asphalt.
+    for (const [key, color] of [['white', 0xd6d6cf], ['yellow', 0xcfa93f]] as const) {
+      const pos = this.f32(`m_${key}_pos`), idx = this.u32(`m_${key}_idx`);
+      if (!pos.length || !idx.length) continue;
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      geo.setIndex(new THREE.BufferAttribute(idx, 1));
+      geo.computeBoundingSphere();
+      const mesh = new THREE.Mesh(
+        geo,
+        new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 })
+      );
+      mesh.name = `toronto-markings-${key}`;
+      group.add(mesh);
+    }
 
-    // Trees (instanced trunk + canopy).
+    // Buildings: procedural facades driven by the real wall/glass/trim/floor/bay data.
+    {
+      const pos = this.f32('wPos'), idx = this.u32('wIdx');
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      geo.setAttribute('aWall', new THREE.BufferAttribute(this.u8('aWall'), 3, true));
+      geo.setAttribute('aGlass', new THREE.BufferAttribute(this.u8('aGlass'), 3, true));
+      geo.setAttribute('aTrim', new THREE.BufferAttribute(this.u8('aTrim'), 3, true));
+      geo.setAttribute('aUv', new THREE.BufferAttribute(this.f32('wUv'), 3));
+      geo.setAttribute('aInfo', new THREE.BufferAttribute(this.f32('wInfo'), 2));
+      geo.setIndex(new THREE.BufferAttribute(idx, 1));
+      geo.computeVertexNormals();
+      geo.computeBoundingSphere();
+      const mat = makeFacadeMaterial(tex.wallDetail, tex.wallBrick);
+      const walls = new THREE.Mesh(geo, mat);
+      walls.name = 'toronto-buildings';
+      walls.receiveShadow = true;
+      walls.castShadow = true;
+      group.add(walls);
+    }
+
+    // Roofs with the real gravel roof texture.
+    {
+      const pos = this.f32('rPos'), idx = this.u32('rIdx');
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      geo.setAttribute('uv', new THREE.BufferAttribute(this.f32('rUv'), 2));
+      geo.setAttribute('color', new THREE.BufferAttribute(this.u8('rCol'), 3, true));
+      geo.setIndex(new THREE.BufferAttribute(idx, 1));
+      geo.computeVertexNormals();
+      geo.computeBoundingSphere();
+      const roofTex = tex.roof;
+      if (roofTex) roofTex.repeat.set(0.5, 0.5);
+      const roofs = new THREE.Mesh(
+        geo,
+        new THREE.MeshLambertMaterial({ map: roofTex || null, vertexColors: true, side: THREE.DoubleSide })
+      );
+      roofs.name = 'toronto-roofs';
+      roofs.receiveShadow = true;
+      group.add(roofs);
+    }
+
+    // Trees: textured foliage canopies (instanced) + trunks.
     const trees = this.f32('trees');
     const nTrees = Math.floor(trees.length / 5);
     if (nTrees > 0) {
       const dummy = new THREE.Object3D();
-      const trunkGeo = new THREE.CylinderGeometry(0.16, 0.22, 1, 3, 1, true);
-      const canopyGeo = new THREE.ConeGeometry(1, 1, 5, 1, true);
-      const trunkMat = new THREE.MeshLambertMaterial({ color: 0x5b4632 });
-      const canopyMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+      const trunkGeo = new THREE.CylinderGeometry(0.16, 0.24, 1, 4, 1, true);
+      const canopyGeo = new THREE.IcosahedronGeometry(1, 0);
+      const trunkMat = new THREE.MeshLambertMaterial({ map: tex.bark || null, color: tex.bark ? 0xffffff : 0x5b4632 });
+      if (tex.bark) tex.bark.repeat.set(1, 1);
+      const canopyMat = new THREE.MeshLambertMaterial({ map: makeLeafTexture(), color: 0xffffff });
       const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, nTrees);
       const canopies = new THREE.InstancedMesh(canopyGeo, canopyMat, nTrees);
       trunks.frustumCulled = false;
@@ -245,18 +306,19 @@ export class TorontoCity implements CityWorld {
       for (let i = 0; i < nTrees; i++) {
         const x = trees[i * 5], z = trees[i * 5 + 1];
         const h = Math.max(4, Math.min(32, trees[i * 5 + 2] || 8));
-        const rad = Math.max(1.1, Math.min(4.6, h * 0.24));
+        const rad = Math.max(1.3, Math.min(5.0, h * 0.26));
         dummy.position.set(x, h * 0.2, z);
         dummy.scale.set(1, h * 0.4, 1);
         dummy.rotation.set(0, 0, 0);
         dummy.updateMatrix();
         trunks.setMatrixAt(i, dummy.matrix);
-        dummy.position.set(x, h * 0.62, z);
-        dummy.scale.set(rad, h * 0.74, rad);
+        dummy.position.set(x, h * 0.64, z);
+        dummy.scale.set(rad, h * 0.36, rad);
+        dummy.rotation.set(0, (i * 2.399) % 6.283, 0);
         dummy.updateMatrix();
         canopies.setMatrixAt(i, dummy.matrix);
         const g = 0.82 + ((i * 37) % 45) / 170;
-        tint.setRGB(0.27 * g, 0.42 * g, 0.22 * g, THREE.SRGBColorSpace);
+        tint.setRGB(0.72 * g, 0.86 * g, 0.62 * g, THREE.SRGBColorSpace);
         canopies.setColorAt(i, tint);
       }
       trunks.instanceMatrix.needsUpdate = true;
@@ -270,7 +332,7 @@ export class TorontoCity implements CityWorld {
     const nLamps = Math.floor(lamps.length / 4);
     if (nLamps > 0) {
       const poleGeo = new THREE.CylinderGeometry(0.07, 0.1, 7, 4);
-      const poles = new THREE.InstancedMesh(poleGeo, new THREE.MeshLambertMaterial({ color: 0x777c82 }), nLamps);
+      const poles = new THREE.InstancedMesh(poleGeo, new THREE.MeshLambertMaterial({ color: 0x6f747a }), nLamps);
       poles.frustumCulled = false;
       const dummy = new THREE.Object3D();
       for (let i = 0; i < nLamps; i++) {
@@ -283,7 +345,7 @@ export class TorontoCity implements CityWorld {
       group.add(poles);
     }
 
-    // Lake / horizon water plane below everything.
+    // Horizon water plane below the land.
     const water = new THREE.Mesh(
       new THREE.PlaneGeometry(60000, 60000),
       new THREE.MeshLambertMaterial({ color: 0x2b5f7a })
@@ -412,7 +474,6 @@ export class TorontoCity implements CityWorld {
     const ox = p.x, oz = p.z;
     let hit = false;
 
-    // buildings
     const gx = Math.floor(p.x / CELL), gz = Math.floor(p.z / CELL);
     const pts = this.ringPts, off = this.ringOff;
     for (let pass = 0; pass < 2; pass++) {
@@ -425,7 +486,6 @@ export class TorontoCity implements CityWorld {
             if (this.ringY1[ri] < y0 + 0.25 || this.ringY0[ri] > y1) continue;
             const s = off[ri], e = off[ri + 1];
             if (e - s < 3) continue;
-            // quick reject
             let inside = false;
             let bd = 1e9, qx = 0, qz = 0;
             for (let i = s, j = e - 1; i < e; j = i, i++) {
@@ -443,7 +503,6 @@ export class TorontoCity implements CityWorld {
             let nx = p.x - qx, nz = p.z - qz;
             let nl = Math.hypot(nx, nz);
             if (nl < 1e-4) {
-              // centre exactly on an edge: use direction from ring centroid
               let cx = 0, cz = 0;
               for (let i = s; i < e; i++) { cx += pts[i * 2]; cz += pts[i * 2 + 1]; }
               const n = e - s;
@@ -520,11 +579,9 @@ export class TorontoCity implements CityWorld {
 
     g.fillStyle = '#2b5f7a';
     g.fillRect(0, 0, W, H);
-    // land base
     g.fillStyle = '#243a33';
     const lb = this.hdr.land;
     g.fillRect(tx(lb.x0), tz(lb.z0), tx(lb.x1) - tx(lb.x0), tz(lb.z1) - tz(lb.z0));
-    // lake polygons (even-odd so the islands stay land)
     g.fillStyle = '#14364d';
     for (const lp of this.hdr.lake) {
       g.beginPath();
@@ -539,7 +596,6 @@ export class TorontoCity implements CityWorld {
       for (const h of lp.holes) if (h && h.length >= 6) ring(h);
       g.fill('evenodd');
     }
-    // roads by class
     const paths: Record<number, Path2D> = { 0: new Path2D(), 1: new Path2D(), 2: new Path2D() };
     for (let i = 0; i < this.eOff.length - 1; i++) {
       const cls = this.hdr.classes[this.eCls[i]] || 'residential';
@@ -582,28 +638,85 @@ function pointInRingRange(pts: Float32Array, startPt: number, endPt: number, x: 
   return inside;
 }
 
-function makeFacadeTexture(): THREE.CanvasTexture {
-  const c = document.createElement('canvas');
-  c.width = 128; c.height = 64;
-  const g = c.getContext('2d')!;
-  g.fillStyle = '#d9d9d9';
-  g.fillRect(0, 0, 128, 64);
-  // two window bays, one floor per tile
-  const win = (x: number, y: number, w: number, h: number) => {
-    g.fillStyle = '#5d6d7c';
-    g.fillRect(x, y, w, h);
-    g.fillStyle = '#93a7b8';
-    g.fillRect(x + 2, y + 2, w * 0.55, h * 0.4);
+/** Procedural facade material: real wall/glass/trim colours, floors, bays and storefronts. */
+function makeFacadeMaterial(detailTex: THREE.Texture | undefined, brickTex: THREE.Texture | undefined): THREE.MeshLambertMaterial {
+  const mat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+  const uniforms = {
+    uDetail: { value: detailTex || null },
+    uBrick: { value: brickTex || null },
   };
-  win(14, 14, 40, 34);
-  win(74, 14, 40, 34);
-  g.fillStyle = 'rgba(40,40,45,0.35)';
-  g.fillRect(0, 58, 128, 6);
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uDetail = uniforms.uDetail;
+    shader.uniforms.uBrick = uniforms.uBrick;
+    shader.vertexShader =
+      'attribute vec3 aWall;\nattribute vec3 aGlass;\nattribute vec3 aTrim;\nattribute vec3 aUv;\nattribute vec2 aInfo;\n' +
+      'varying vec3 vWall;\nvarying vec3 vGlass;\nvarying vec3 vTrim;\nvarying vec3 vUv3;\nvarying vec2 vInfo;\n' +
+      shader.vertexShader.replace(
+        '#include <begin_vertex>',
+        '#include <begin_vertex>\n  vWall = aWall;\n  vGlass = aGlass;\n  vTrim = aTrim;\n  vUv3 = aUv;\n  vInfo = aInfo;\n'
+      );
+    shader.fragmentShader =
+      'uniform sampler2D uDetail;\nuniform sampler2D uBrick;\n' +
+      'varying vec3 vWall;\nvarying vec3 vGlass;\nvarying vec3 vTrim;\nvarying vec3 vUv3;\nvarying vec2 vInfo;\n' +
+      'float th21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }\n' +
+      shader.fragmentShader.replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        vec2 tu = vUv3.xy;
+        vec2 tcell = floor(tu);
+        vec2 tf = fract(tu);
+        float trnd = th21(tcell + vWall.rg * 37.0);
+        float tground = step(0.0, vInfo.x) * (1.0 - step(vInfo.x, tu.y));
+        float twx = smoothstep(0.13, 0.18, tf.x) * (1.0 - smoothstep(0.82, 0.87, tf.x));
+        float twyTop = mix(0.80, 0.70, tground);
+        float twyBot = mix(0.25, 0.28, tground);
+        float twy = smoothstep(twyBot, twyBot + 0.05, tf.y) * (1.0 - smoothstep(twyTop - 0.05, twyTop, tf.y));
+        float twin = twx * twy;
+        float tfx = smoothstep(0.09, 0.13, tf.x) * (1.0 - smoothstep(0.87, 0.91, tf.x));
+        float tfy = smoothstep(twyBot - 0.05, twyBot, tf.y) * (1.0 - smoothstep(twyTop, twyTop + 0.05, tf.y));
+        float tframe = clamp(tfx * tfy - twin, 0.0, 1.0);
+        vec2 tduv = vec2(tu.x * 2.5, tu.y * 3.3) / 2.7;
+        vec3 tdet = mix(texture2D(uDetail, tduv).rgb, texture2D(uBrick, tduv * 0.9).rgb, vInfo.y);
+        float tluma = dot(tdet, vec3(0.333));
+        vec3 twall = vWall * clamp(0.62 + tluma * 1.25, 0.38, 1.55);
+        twall *= 0.9 + 0.2 * trnd;
+        vec3 tglass = vGlass * (0.5 + 0.55 * trnd);
+        tglass += vec3(0.09, 0.12, 0.16) * smoothstep(0.05, 0.95, tf.y);
+        float tmul = (1.0 - smoothstep(0.0, 0.035, abs(tf.x - 0.5))) * twin;
+        tglass = mix(tglass, vTrim, tmul * 0.85);
+        if (tground > 0.5) {
+          // ground floor shopfront glazing
+          float sf = smoothstep(0.06, 0.1, tf.x) * (1.0 - smoothstep(0.9, 0.94, tf.x)) * smoothstep(0.08, 0.12, tf.y) * (1.0 - smoothstep(0.78, 0.82, tf.y));
+          tglass = mix(tglass, vGlass * (0.9 + 0.25 * trnd), sf * 0.65);
+        }
+        vec3 tbase = mix(twall, twall * 0.62, tground);
+        tbase *= 0.86 + 0.14 * smoothstep(0.0, 0.1, tf.y);
+        vec3 tcol = mix(tbase, tglass, twin);
+        tcol = mix(tcol, vTrim, tframe * 0.55);
+        diffuseColor.rgb = tcol;
+        `
+      );
+  };
+  mat.customProgramCacheKey = () => 'toronto-facade-v2';
+  return mat;
+}
+
+function makeLeafTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 64; c.height = 64;
+  const g = c.getContext('2d')!;
+  g.fillStyle = '#4f7a3c';
+  g.fillRect(0, 0, 64, 64);
+  for (let i = 0; i < 900; i++) {
+    const x = Math.random() * 64, y = Math.random() * 64, r = 1 + Math.random() * 3.2;
+    const shade = Math.random();
+    g.fillStyle = shade > 0.55 ? 'rgba(126,170,86,0.55)' : shade > 0.25 ? 'rgba(52,88,44,0.55)' : 'rgba(166,190,96,0.45)';
+    g.beginPath(); g.arc(x, y, r, 0, 6.2832); g.fill();
+  }
   const tex = new THREE.CanvasTexture(c);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
   return tex;
 }
 
@@ -611,7 +724,7 @@ export interface TorontoLoadProgress {
   (text: string, fraction: number): void;
 }
 
-/** Loads the bundled local Toronto 3D model. Pure WebGL: no iframe and no WebGPU needed. */
+/** Loads the bundled local Toronto 3D model and its bundled textures. Pure WebGL. */
 export async function loadTorontoCity(
   onProgress: TorontoLoadProgress,
   isDisposed: () => boolean
@@ -639,7 +752,7 @@ export async function loadTorontoCity(
       if (isDisposed()) return null;
       parts.push(value);
       got += value.length;
-      onProgress('Downloading Toronto 3D model', 0.05 + Math.min(0.6, (got / total) * 0.55));
+      onProgress('Downloading Toronto 3D model', 0.05 + Math.min(0.55, (got / total) * 0.5));
     }
     const all = new Uint8Array(got);
     let off = 0;
@@ -649,11 +762,38 @@ export async function loadTorontoCity(
     buffer = await resp.arrayBuffer();
   }
   if (isDisposed()) return null;
-  onProgress('Building Toronto streets & buildings', 0.68);
+
+  onProgress('Loading Toronto textures', 0.6);
+  const loader = new THREE.TextureLoader();
+  const texFiles: Array<[string, string, number]> = [
+    ...LAYER_TEX.map(([key, file, metres]) => [key, file, metres] as [string, string, number]),
+    ['roof', 'roof_gravel_a.06103f0d.webp', 2],
+    ['wallDetail', 'concrete_wall_b.53023abf.webp', 2.6],
+    ['wallBrick', 'brick_red_a.f8c3e2fb.webp', 1.8],
+    ['bark', 'bark_a.95d4f16f.webp', 1.4],
+  ];
+  const textures: TorTextures = {};
+  await Promise.all(
+    texFiles.map(async ([key, file]) => {
+      try {
+        const t = await loader.loadAsync(`${base}${TEX_BASE}${file}`);
+        t.wrapS = THREE.RepeatWrapping;
+        t.wrapT = THREE.RepeatWrapping;
+        t.colorSpace = THREE.SRGBColorSpace;
+        t.anisotropy = 4;
+        textures[key] = t;
+      } catch {
+        // a missing texture simply falls back to flat colours
+      }
+    })
+  );
+  if (isDisposed()) return null;
+
+  onProgress('Building Toronto streets & buildings', 0.78);
   await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
   if (isDisposed()) return null;
-  const city = new TorontoCity(buffer, (label, frac) => {
-    onProgress(label, 0.68 + frac * 0.3);
+  const city = new TorontoCity(buffer, textures, (label, frac) => {
+    onProgress(label, 0.78 + frac * 0.2);
   });
   onProgress('Ready', 1);
   return city;
