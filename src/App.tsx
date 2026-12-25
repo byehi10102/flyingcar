@@ -14,7 +14,7 @@ import { CitySelect } from './components/CitySelect';
 import { CityId, cityFromQuery, setCityQuery } from './cities';
 import { siteCityEnabled, setShoreProbe, SITE_FRAME_PATH } from './world/siteCity';
 import { loadSanFranciscoCity, SF_FRAME_PATH, SfSiteWindow } from './world/SanFranciscoCity';
-import { loadTorontoCity, TOR_FRAME_PATH, TorontoSiteWindow } from './world/TorontoCity';
+import { loadTorontoCity } from './world/TorontoCity';
 import { gameToLocal } from './manhattan/world/siteCoords';
 
 const INITIAL_TELEMETRY: TelemetryData = {
@@ -89,7 +89,7 @@ export function App() {
   const siteFrameRef = useRef<HTMLIFrameElement | null>(null);
   const [cityId, setCityId] = useState<CityId | null>(() => cityFromQuery());
   const [loadAttempt, setLoadAttempt] = useState(0);
-  const siteCity = cityId === null ? false : cityId === 'sf' || cityId === 'toronto' ? true : siteCityEnabled();
+  const siteCity = cityId === null ? false : cityId === 'sf' ? true : cityId === 'toronto' ? false : siteCityEnabled();
   const physicsRef = useRef<PhysicsEngine | null>(null);
   const touchInputRef = useRef<InputState>({
     w: false,
@@ -430,13 +430,10 @@ export function App() {
           }
           cityWorld = sf;
         } else {
-          const torWin = siteFrameRef.current?.contentWindow as unknown as TorontoSiteWindow | null;
-          if (!torWin) throw new Error('Toronto city frame unavailable');
-          if (!disposed) setLoading({ text: 'Starting Toronto city engine', fraction: 0.05 });
+          if (!disposed) setLoading({ text: 'Preparing Toronto model', fraction: 0.04 });
           const tor = await loadTorontoCity(
-            torWin,
             (text, fraction) => {
-              if (!disposed) setLoading({ text, fraction: Math.min(0.9, fraction * 0.9) });
+              if (!disposed) setLoading({ text, fraction: Math.min(0.94, fraction * 0.94) });
             },
             () => disposed
           );
@@ -445,6 +442,7 @@ export function App() {
             renderer.dispose();
             return;
           }
+          scene.add(tor.group);
           cityWorld = tor;
         }
 
@@ -503,6 +501,12 @@ export function App() {
         if (disposed) {
           renderer.dispose();
           return;
+        }
+
+        if (!siteCity) {
+          if (!disposed) setLoading({ text: 'Ready', fraction: 1 });
+          await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+          await new Promise<void>((resolve) => setTimeout(resolve, 400));
         }
 
         if (siteCity) {
@@ -866,10 +870,8 @@ export function App() {
         <iframe
           key={`${cityId}-${loadAttempt}`}
           ref={siteFrameRef}
-          src={`${import.meta.env.BASE_URL || '/'}${
-            cityId === 'sf' ? SF_FRAME_PATH : cityId === 'toronto' ? TOR_FRAME_PATH : SITE_FRAME_PATH
-          }`}
-          title={cityId === 'sf' ? 'San Francisco city' : cityId === 'toronto' ? 'Toronto city' : 'BikeNYC city'}
+          src={`${import.meta.env.BASE_URL || '/'}${cityId === 'sf' ? SF_FRAME_PATH : SITE_FRAME_PATH}`}
+          title={cityId === 'sf' ? 'San Francisco city' : 'BikeNYC city'}
           aria-hidden="true"
           tabIndex={-1}
           className="pointer-events-none absolute inset-0 z-0 h-full w-full border-0"

@@ -63,9 +63,16 @@ for (const [name, min] of [['toronto.jpg', 10000]]) {
   assert.ok(fs.existsSync(snap) && fs.statSync(snap).size > min, `missing city snapshot: ${name}`);
 }
 
-const src = fs.readFileSync(path.join(root, 'src', 'world', 'TorontoCity.ts'), 'utf8');
-assert.match(src, /toronto\/index\.html\?ui=0&device=computer&mode=fly/);
-assert.match(src, /disableNpcs/);
-assert.match(src, /collider\.move/);
+const modelFile = path.join(root, 'public', 'models', 'toronto-city.bin');
+assert.ok(fs.existsSync(modelFile) && fs.statSync(modelFile).size > 5 * 1024 * 1024, 'local Toronto 3D model file missing');
+const modelHead = fs.readFileSync(modelFile).subarray(0, 4096);
+const hdrLen = modelHead.readUInt32LE(0);
+const hdrText = fs.readFileSync(modelFile).subarray(4, 4 + Math.min(hdrLen, 100000)).toString('utf8');
+assert.match(hdrText, /"spawn":\{"x":-15\.2,"z":-536\.98/, 'Toronto model header missing spawn');
 
-console.log(`toronto-city: ${checked} manifest assets and ${Object.keys(manifest).length} manifest entries verified`);
+const src = fs.readFileSync(path.join(root, 'src', 'world', 'TorontoCity.ts'), 'utf8');
+assert.match(src, /models\/toronto-city\.bin/, 'Toronto must load the bundled local model file');
+assert.doesNotMatch(src, /toronto\/index\.html|__torBoot|collider\.move/, 'Toronto must not depend on the WebGPU iframe engine');
+assert.match(src, /THREE\.MeshLambertMaterial/, 'Toronto renders with plain Three.js WebGL');
+
+console.log(`toronto-city: ${checked} manifest assets, local model ${(fs.statSync(modelFile).size / 1024 / 1024).toFixed(1)} MB verified`);

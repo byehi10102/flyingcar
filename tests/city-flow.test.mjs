@@ -20,7 +20,8 @@ const loading = read('src/components/LoadingCar3D.tsx');
 assert.match(loading, /Choose another city/, 'error state must let the user leave the loading screen');
 
 const toronto = read('src/world/TorontoCity.ts');
-assert.match(toronto, /did not finish loading/, 'Toronto loader must explain a timeout instead of silently failing');
+assert.match(toronto, /models\/toronto-city\.bin/, 'Toronto must load the bundled local 3D model file');
+assert.match(toronto, /Toronto 3D model file/, 'Toronto loader must explain a missing/failed model file');
 
 const manhattan = read('src/world/ManhattanCity.ts');
 assert.match(manhattan, /inner\.queryObstaclesNear\(x, z, localProps, outBarriers\)/, 'embedded Manhattan must keep bridge barrier colliders');
