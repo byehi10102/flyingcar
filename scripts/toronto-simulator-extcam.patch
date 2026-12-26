@@ -1,3 +1,23 @@
+diff --git a/src/app/cast.ts b/src/app/cast.ts
+index ea89d29..62422bc 100644
+--- a/src/app/cast.ts
++++ b/src/app/cast.ts
+@@ -55,7 +55,7 @@ import farLamps from '../render/wgsl/farlamps.wgsl' with { type: 'text' };
+ import farPlace from '../render/wgsl/farplace.wgsl' with { type: 'text' };
+ import gestures from '../render/wgsl/gestures.wgsl' with { type: 'text' };
+ import skin from '../render/wgsl/skin.wgsl' with { type: 'text' };
+-import { LEAN } from '../shared/device.ts';
++import { CITY_ONLY, LEAN } from '../shared/device.ts';
+
+ type Corner = Parameters<typeof rawMesh>[2][number];
+ interface Part extends Omit<MatOpts, 'attributes'> { name: string; src: string; corners: Record<string, Corner>; /** the layers it is in: the picture, both shadow maps, or the air, which is drawn after everything solid */ on?: readonly (0 | 1 | 2 | 3)[]; /** not in the first picture, most of the time */ late?: boolean; /** there is one of it, or every piece is a mesh of its own; everything else is drawn in many copies at a time */ once?: boolean; /** the material, if it is not made of `src` */ made?: pc.ShaderMaterial }
+@@ -108,5 +108,5 @@ export async function castAhead(app: pc.AppBase, camera: pc.CameraComponent, r:
+     const pass = new LightPass(device), { vertexWGSL, fragmentWGSL } = waterLight(); fill(`${vertexWGSL}\n${fragmentWGSL}`, (n, v) => { lend(n); device.scope.resolve(n).setValue(v); });
+     pass.init(new pc.RenderTarget({ name: 'stand-in', colorBuffer: new pc.Texture(device, { name: 'stand-in', width: 4, height: 4, format: pc.PIXELFORMAT_RGBA16F, mipmaps: false } as any), depth: false } as any)); pass.precompile();
+   };
+-  r.stage(); try { if (!LEAN) for (const n in KERNELS) kernelAhead(device, n, KERNELS[n]!); for (const p of parts(rooms)) { await breathe(); if (p.late) later(() => ask(p), 1, p.name); else ask(p); } if (lakeSeen(whereabouts())) sea(); else later(sea, 1, 'WaterLight'); } catch (err) { console.warn('programs are compiled when the city stands:', err); } finally { r.strike(); for (const [n, had] of lent) device.scope.resolve(n).setValue(had); }
++  r.stage(); try { if (!LEAN) for (const n in KERNELS) { if (CITY_ONLY && (n === 'FarPlace' || n === 'FarLamps')) continue; kernelAhead(device, n, KERNELS[n]!); } for (const p of parts(rooms)) { if (CITY_ONLY && ['FarCar', 'FarBox', 'FarShade', 'FarPool', 'FarGlow'].includes(p.name)) continue; await breathe(); if (p.late) later(() => ask(p), 1, p.name); else ask(p); } if (lakeSeen(whereabouts())) sea(); else later(sea, 1, 'WaterLight'); } catch (err) { console.warn('programs are compiled when the city stands:', err); } finally { r.strike(); for (const [n, had] of lent) device.scope.resolve(n).setValue(had); }
+ }
 diff --git a/src/app/player.ts b/src/app/player.ts
 index 90e9402..e93bac8 100644
 --- a/src/app/player.ts
@@ -41,18 +61,60 @@ index d29d22a..b949baf 100644
 
    /** What a rung costs in this window, in arbitrary units: a fixed part for all the triangles, the light per inner pixel, the rebuilding per output pixel. */
 diff --git a/src/app/simulation.ts b/src/app/simulation.ts
-index 597e3a2..e433a05 100644
+index 597e3a2..578beb2 100644
 --- a/src/app/simulation.ts
 +++ b/src/app/simulation.ts
-@@ -93,7 +93,7 @@ export class Simulation implements SimApi {
+@@ -9,6 +9,7 @@ import { PLACES, shortName, Whereabouts, type Spot } from './places.ts';
+ import { Player } from './player.ts';
+ import { Quality, guess } from './quality.ts';
+ import { Tour } from './tour.ts';
++import { CITY_ONLY } from '../shared/device.ts';
+ import { fetchCity, World } from './world.ts';
+ import { createSoundscape, type SoundLike } from './sound.ts';
+ import { sceneAhead } from '../render/ahead.ts';
+@@ -68,7 +69,7 @@ export class Simulation implements SimApi {
+     this.where = new Whereabouts(w.streets, w.buildings, w.plans.filter((q) => q.name).map(({ name, x, z }) => ({ name, x, z, r: 35 })));
+     { const p = this.player, at = { x: 0, y: 0, z: 0, yaw: 0 }; w.carry = (dt) => { if (!p.carry(dt)) return null; p.apply(this.engine.camera); const c = this.engine.camera.getPosition(); at.x = c.x; at.y = c.y; at.z = c.z; at.yaw = p.yaw; return at; };
+       const who: Visitor = { get x() { return p.x; }, get z() { return p.z; }, get feet() { return p.feet; }, get aboard() { return p.aboard; }, put: (x, y, z) => { p.set(x, y, z); w.renderer.cut(0.4); }, nudge: (x, z) => p.nudge(x, z) }; if (w.metro) w.metro.who = () => (p.mode === 'walk' ? who : null); }
+-    this.arrive(this.wish ?? start); await w.objects.stock(this.player.x, this.player.z); this.sound = createSoundscape(); this.sound?.setVolume(this.state.volume);
++    this.arrive(this.wish ?? start); await w.objects.stock(this.player.x, this.player.z); this.sound = CITY_ONLY ? null : createSoundscape(); this.sound?.setVolume(this.state.volume);
+     const app = this.engine.app; (this.engine.device.gpuProfiler as { enabled: boolean }).enabled = true;
+     // one step of the world decides what there is to draw; then everything waits until the programs for it are compiled
+     { const p = this.player, cam = this.engine.camera; p.apply(cam); const c = cam.getPosition(); w.sim?.dose(...this.crowding.dose, false); await w.people(this.director.env, { x: c.x, y: c.y, z: c.z, yaw: p.yaw, pitch: p.pitch, walking: p.mode === 'walk' }); }
+@@ -93,9 +94,9 @@ export class Simulation implements SimApi {
      const t0 = performance.now(), now = this.engine.stamp() || t0, interval = this.last ? now - this.last : 16.7; this.last = now; const s = this.state, w = this.world, p = this.player, cam = this.engine.camera, dt = Math.min(raw, 0.1), live = s.photo ? 0 : dt;
      if (live) this.director.update(live);
      p.frozen = s.photo; this.hands(p); p.update(dt); const D = this.drive; if (live) D.update(live, this.director.env); /* (in photo mode everything stands still) */ let yaw = p.yaw, pitch = p.pitch;
 -    if (p.mode === 'tour') { if (this.tour.update(live)) w.renderer.cut(0.7); this.tour.apply(cam); yaw = this.tour.yaw; pitch = this.tour.pitch; } else p.apply(cam); D.apply(cam, dt);
 +    if (p.mode === 'tour') { if (this.tour.update(live)) w.renderer.cut(0.7); this.tour.apply(cam); yaw = this.tour.yaw; pitch = this.tour.pitch; } else { p.apply(cam); yaw = p.yaw; pitch = p.pitch; } D.apply(cam, dt);
      const c = cam.getPosition(), env = this.director.env, prof = this.engine.device.gpuProfiler as unknown as { _frameTime?: number };
-     if (!this.fixedScale) { this.quality.window = this.windowPixels(); if (this.quality.update(prof._frameTime ?? 0, interval, dt, this.cpu)) { this.engine.setDivisor(this.quality.divisor); this.engine.setPixels(this.quality.canvas); } w.renderer.scale = this.quality.scale; w.renderer.base = this.quality.pixels; w.renderer.output = this.quality.output;
+-    if (!this.fixedScale) { this.quality.window = this.windowPixels(); if (this.quality.update(prof._frameTime ?? 0, interval, dt, this.cpu)) { this.engine.setDivisor(this.quality.divisor); this.engine.setPixels(this.quality.canvas); } w.renderer.scale = this.quality.scale; w.renderer.base = this.quality.pixels; w.renderer.output = this.quality.output;
++    if (!this.fixedScale) { this.quality.window = this.windowPixels(); if (this.quality.update(prof._frameTime ?? 0, interval, dt, this.cpu)) { this.engine.setDivisor(this.quality.divisor); this.engine.setPixels(this.quality.canvas); } w.renderer.scale = this.quality.scale * Math.min(1, Math.max(0.92, Number((globalThis as unknown as { __aeroMotionScale?: number }).__aeroMotionScale) || 1)); w.renderer.base = this.quality.pixels; w.renderer.output = this.quality.output;
        if (this.quality.id === 'auto' && this.quality.proven >= 0 && this.quality.proven !== this.proven) { this.proven = this.quality.proven; this.save('to.level', `${this.proven}@${Math.round(this.quality.window)}`); }
+     }
+     if (live) this.crowds(dt, interval);
+diff --git a/src/app/world.ts b/src/app/world.ts
+index 8621361..b09bfcf 100644
+--- a/src/app/world.ts
++++ b/src/app/world.ts
+@@ -138,7 +138,7 @@ import { BELOW, SEATS, WHO } from '../sim/types.ts';
+ import { abstains, suited } from '../world/wardrobe.ts';
+ import { landAt } from '../shared/land.ts';
+ import { Spare, spareSlots } from './spare.ts';
+-import { DEVICE, LEAN } from '../shared/device.ts';
++import { CITY_ONLY, DEVICE, LEAN } from '../shared/device.ts';
+ import { inTurn, sweep } from '../shared/room.ts';
+ import { Shelf } from '../world/shelf.ts';
+ import { deepRooms } from '../render/floatmap.ts';
+@@ -325,7 +325,7 @@ export class World {
+       this.umbrellas.shut = shutOne; this.spare = new Spare(obj, spare); this.pastimes = new Pastimes(obj, hand.cigarette, hand.vape, hand.slots, (data, n) => this.fx.setSmokers(data, n)); this.pastimes.more = (data, n) => this.serving!.smoke(data, n); this.serving!.dry = () => this.fx.roof;
+     } this.fleet = new Fleet(obj, this.vehicleSlots, World.MAX_VEHICLES, this.vehicleModels); this.finest = new Finest(obj, this.vehicleModels, this.fleet.kindOf);
+     await rest(); if (this.crowd && people) { const { anim, meshes, base } = this.crowd; this.occupants = new Occupants(device, r.frame.buffer, { assets: people.a, anim, meshes, base, pictures: this.crowd.pictures }, vehicles, obj, () => r.images.depth); r.prePasses.push(this.occupants.pass); }
+-    const { laid, sim } = await (early ?? streetLife()); this.sim = sim; if (this.knocked && sim) { sim.strew(this.knocked.lying); this.knocked.onSeats = (x, z, r, gone) => sim.seats(x, z, r, gone); } if (sim) sim.takeover.solid = (x, z, r, y) => this.collider.bars(x, z, r, y); if (LEAN && this.sim) this.calmer(this.sim); if (this.sim?.works && this.crowd) this.works = new WorksView(obj, worksFixed, worksMoving, this.collider, this.sim.works, this.knocked); await rest(); if (this.sim?.far) { this.farTraffic = new FarTraffic(device, r, this.sim.far, wb.mats, vehicles, this.fleet.palettes); this.fleet.beyond = true; } await rest(); this.sim?.lowWires(this.extras?.file.low ?? []); if (this.metro) this.sim?.stairs(this.metro.climbs); { const rails = ['patio_rail', 'patio_box', 'patio_heater'].flatMap((k) => this.extras?.file.things[k] ?? []); this.sim?.nights?.avoid(rails); this.sim?.heaps?.avoid(rails); } if (this.den && this.sim?.wild) this.sim.wild.den.bins = this.den.bins; if (this.sim && this.crowd) this.sim.abstains = (id) => { const q = this.crowd!.twin(id); return !q || abstains(this.crowd!.assets.people[q.person]!); }; if (this.sim && this.crowd?.rides) this.riders = new Riders(this.sim.peds, World.MAX_VEHICLES, this.crowd, obj, helmets, helmetSlots);
++    const { laid, sim } = await (early ?? streetLife()); this.sim = sim; if (this.knocked && sim) { sim.strew(this.knocked.lying); this.knocked.onSeats = (x, z, r, gone) => sim.seats(x, z, r, gone); } if (sim) sim.takeover.solid = (x, z, r, y) => this.collider.bars(x, z, r, y); if (LEAN && this.sim) this.calmer(this.sim); if (this.sim?.works && this.crowd) this.works = new WorksView(obj, worksFixed, worksMoving, this.collider, this.sim.works, this.knocked); await rest(); if (!CITY_ONLY && this.sim?.far) { this.farTraffic = new FarTraffic(device, r, this.sim.far, wb.mats, vehicles, this.fleet.palettes); this.fleet.beyond = true; } await rest(); this.sim?.lowWires(this.extras?.file.low ?? []); if (this.metro) this.sim?.stairs(this.metro.climbs); { const rails = ['patio_rail', 'patio_box', 'patio_heater'].flatMap((k) => this.extras?.file.things[k] ?? []); this.sim?.nights?.avoid(rails); this.sim?.heaps?.avoid(rails); } if (this.den && this.sim?.wild) this.sim.wild.den.bins = this.den.bins; if (this.sim && this.crowd) this.sim.abstains = (id) => { const q = this.crowd!.twin(id); return !q || abstains(this.crowd!.assets.people[q.person]!); }; if (this.sim && this.crowd?.rides) this.riders = new Riders(this.sim.peds, World.MAX_VEHICLES, this.crowd, obj, helmets, helmetSlots);
+     await rest(); if (this.sim?.entries) this.doorways = new Doorways(this.sim.entries, this.city.shops, fronts.shops, this.rooms, this.guests, doors, this.umbrellas); if (this.guests) this.guests.onVisitors = (a, b) => { walls.setParameter('visitA', a); walls.setParameter('visitB', b); };
+
+     await rest(); await mod.noiseAhead(); this.fx = new mod.WeatherFx({ device, frame: r.frame.buffer, cityHeight, lampMap, depth: tex2D(device, 'noDepth', 4, 4, pc.PIXELFORMAT_DEPTH, { filter: false }), blur: tex2D(device, 'noBlur', 4, 4, pc.PIXELFORMAT_RGBA16F) });
 diff --git a/src/main.ts b/src/main.ts
 index 922af62..a3357ca 100644
 --- a/src/main.ts
@@ -66,3 +128,15 @@ index 922af62..a3357ca 100644
    const chip = (engine.device as unknown as { wgpu: GPUDevice }).wgpu, stayedBlack = watchChip(chip); heavyThings(sim, engine.app, engine.device, engine.camera, chip); void files.then((f) => heavyThings(f), () => {}); whenGone(() => { untilThen(sim); engine.device.fire('destroy'); chip.destroy(); });
    if (q.has('debug')) (await import('./dev/gpu-debug.ts')).traceGpuErrors((engine.device as unknown as { wgpu: GPUDevice }).wgpu);
    if (q.get('ui') !== '0') sim.hud = createHud(root, sim, sim.mapData);
+diff --git a/src/shared/device.ts b/src/shared/device.ts
+index 2dd15f4..a6b108a 100644
+--- a/src/shared/device.ts
++++ b/src/shared/device.ts
+@@ -5,6 +5,7 @@
+ const KINDS = ['phone', 'tablet', 'computer'] as const;
+ export type DeviceKind = (typeof KINDS)[number];
+
++export const CITY_ONLY = new URLSearchParams(typeof location === 'undefined' ? '' : location.search).get('cityOnly') === '1';
+ const asked = KINDS.find((k) => k === new URLSearchParams(typeof location === 'undefined' ? '' : location.search).get('device'));
+ export const DEVICE: DeviceKind = asked ?? (typeof matchMedia === 'undefined' || !matchMedia('(pointer: coarse)').matches ? 'computer' : Math.min(screen.width, screen.height) < 600 ? 'phone' : 'tablet');
+ /** Phones and tablets end a page that takes more than one to two gigabytes, the graphics chip's share included. */

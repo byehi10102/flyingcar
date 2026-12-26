@@ -54,6 +54,15 @@ BikeNYC's `phone` tier (its lighter texture set is mirrored), RideAroundSF's `lo
 its memory-slim mode and small `.s.webp` textures, and Toronto's `LEAN` pocket mode — and no
 engine is forced to desktop quality on handhelds.
 
+Very fast driving (above 120 mph) or flight (above 180 mph) temporarily trims render resolution
+by at most 8% per dimension. Geometry and textures stay intact; slowing down restores normal
+resolution. Toronto retains its normal output reconstruction and building-detail floor.
+
+The host now uses separately cached JS/CSS and loads the car and Manhattan CityBuilder on demand.
+Toronto/SF avoid the ~2.8 MB gzip Manhattan chunk. Toronto's `cityOnly=1` also avoids constructing
+sound and distant traffic renderers/shaders already disabled in the game. See
+[`docs/loading-optimization.md`](docs/loading-optimization.md) for measurements and limits.
+
 ## Cities
 On first load a city picker shows a rendered snapshot of each city model. Click **Manhattan**,
 **San Francisco** or **Toronto** to load that world. `?city=manhattan`, `?city=sf` or

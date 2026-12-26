@@ -31,6 +31,10 @@ The script applies these camera and progress hooks to the upstream source:
 The patch also synchronizes player position/yaw/pitch with the external camera, forwards that
 orientation to world streaming in the same frame, and adjusts desktop quality floors.
 The city geometry and texture assets remain upstream originals.
+`cityOnly=1` additionally skips audio construction and far-traffic GPU objects/shader warmups.
+Near simulation initialization stays because it also prepares visible static world content.
+`__aeroMotionScale` trims internal render scale by at most 8% at extreme speed without changing
+geometry LOD or output reconstruction; see [loading-optimization.md](loading-optimization.md).
 
 **Licence / credit**: Toronto Simulator License 1.0 (AGPL-3 terms plus a no-violence clause).
 `public/toronto/LICENSE.txt` and `CREDITS.md` ship with the build. The city picker and README
@@ -39,7 +43,7 @@ Read the licence before distributing — it restricts violent uses.
 
 **Runtime shape (city-only, no iframe HUD)**
 
-- URL: `toronto/index.html?ui=0&mode=fly&x=-15.2&z=-536.98&yaw=-1.575&weather=clear&season=summer&hour=14&clock=0&quality=auto`
+- URL: `toronto/index.html?ui=0&mode=fly&cityOnly=1&x=-15.2&z=-536.98&yaw=-1.575&weather=clear&season=summer&hour=14&clock=0&quality=auto`
   (`device` is not passed: the engine's own `src/shared/device.ts` detection then treats phones
   and tablets as `LEAN`, which enables its pocket mode — lower quality-rung cap, memory cut-off
   guard, smaller crowd budgets — while computers keep the desktop profile).

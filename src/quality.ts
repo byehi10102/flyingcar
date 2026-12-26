@@ -55,10 +55,40 @@ export function rendererPixelRatio(q: QualitySetting): number {
 }
 
 type SiteWin = Window & {
+  __aeroMotionScale?: number;
   scoot?: { ctx?: { governor?: { pick?: (q: string) => boolean; burn?: number } } };
   __siteCtx?: { quality?: { ratio?: number; __aeroBaseRatio?: number } };
   __sim?: { setQuality?: (q: 'auto' | 'performance' | 'balanced' | 'ultra') => void };
 };
+
+/** Only very high speeds soften internal resolution; geometry and texture detail stay intact. */
+export function motionResolutionScale(speedMph: number, flying: boolean, previous: number): number {
+  const start = flying ? 180 : 120;
+  const speed = Number.isFinite(speedMph) ? Math.abs(speedMph) : 0;
+  const amount = Math.max(0, Math.min(1, (speed - start) / (flying ? 80 : 60)));
+  const target = 1 - Math.round(amount * 4) * 0.02;
+  // Hysteresis prevents repeated render-target reallocations near a speed threshold.
+  return Math.abs(target - previous) > 0.025 || target === 1 ? target : previous;
+}
+
+export function applyMotionQuality(cityId: 'manhattan' | 'sf' | 'toronto', win: Window | null, scale: number): void {
+  const w = win as SiteWin | null;
+  if (!w) return;
+  const next = Math.min(1, Math.max(0.92, Number.isFinite(scale) ? scale : 1));
+  const previous = w.__aeroMotionScale ?? 1;
+  w.__aeroMotionScale = next;
+  if (next === previous || cityId === 'toronto') return;
+  if (cityId === 'sf') {
+    const gov = w.scoot?.ctx?.governor;
+    if (gov && typeof gov.burn === 'number') gov.burn = gov.burn / previous * next;
+  } else {
+    const quality = w.__siteCtx?.quality;
+    if (quality && typeof quality.ratio === 'number') {
+      quality.ratio = quality.ratio / previous * next;
+      w.dispatchEvent(new Event('resize'));
+    }
+  }
+}
 
 /** Applies the setting to the embedded city engine behind the car. Safe to call at any time. */
 export function applySiteQuality(cityId: 'manhattan' | 'sf' | 'toronto', win: Window | null, q: QualitySetting): void {
@@ -81,17 +111,17 @@ export function applySiteQuality(cityId: 'manhattan' | 'sf' | 'toronto', win: Wi
       if (q === 'auto') {
         // Leave the site's own adaptive governor alone unless the user had forced a level.
         if (gov.fixed) {
-          gov.burn = 1;
+          gov.burn = w.__aeroMotionScale ?? 1;
           gov.pick('');
         }
       } else if (q === 'performance') {
-        gov.burn = 1;
+        gov.burn = w.__aeroMotionScale ?? 1;
         gov.pick('low');
       } else if (q === 'balanced') {
-        gov.burn = 1;
+        gov.burn = w.__aeroMotionScale ?? 1;
         gov.pick('mid');
       } else {
-        gov.burn = 1.25;
+        gov.burn = 1.25 * (w.__aeroMotionScale ?? 1);
         gov.pick('high');
       }
       return;
@@ -99,9 +129,9 @@ export function applySiteQuality(cityId: 'manhattan' | 'sf' | 'toronto', win: Wi
     // Manhattan (BikeNYC): the site's resize handler reads quality.ratio and sets the renderer pixel ratio.
     const quality = w.__siteCtx?.quality;
     if (!quality || typeof quality.ratio !== 'number') return;
-    if (quality.__aeroBaseRatio === undefined) quality.__aeroBaseRatio = quality.ratio;
+    if (quality.__aeroBaseRatio === undefined) quality.__aeroBaseRatio = quality.ratio / (w.__aeroMotionScale ?? 1);
     const base = quality.__aeroBaseRatio;
-    quality.ratio = q === 'auto' ? base : q === 'performance' ? Math.min(base, 0.7) : q === 'balanced' ? Math.min(base, 1) : 2;
+    quality.ratio = (q === 'auto' ? base : q === 'performance' ? Math.min(base, 0.7) : q === 'balanced' ? Math.min(base, 1) : 2) * (w.__aeroMotionScale ?? 1);
     w.dispatchEvent(new Event('resize'));
   } catch {
     /* the engine may still be starting; it is applied again once ready */

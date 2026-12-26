@@ -20,6 +20,10 @@
 - [x] Windows WebKit diagnostic: OffscreenCanvas/WebGPU unavailable; Manhattan/SF cannot load here and Toronto shows its requirement. Surface Manhattan's embedded startup error and fail its timeout explicitly; regression checks cover both paths. Do not label this a Safari pass.
 
 ### Follow-ups
+- [x] First lightweight-city milestone: split cached host/car/Manhattan bundles; Toronto/SF avoid ~2.8 MB gzip CityBuilder. Add Performance API loading markers. Toronto cityOnly skips sound/far-traffic initialization and shaders while retaining coupled static-world setup.
+- [x] User requested only a slight quality reduction at extreme speed: cap temporary resolution scale at 0.92, with hysteresis/one-second checks, normal resolution restored when slowing. Preserve texture/geometry detail and Toronto output/LOD. Fixed-camera injected-speed check passed 960×538 → 880×494 → 960×538.
+- [x] Offline district prototype using original Toronto worker: four civic landmarks, 21 exact buffers, both LODs/material metadata roundtripped; ~1.23 MB gzip. Not integrated into gameplay; see docs/toronto-district-prototype.md.
+- [ ] Next renderer milestone: render original exported district/materials through WebGL2 and visually compare before production integration. Toronto remains WebGPU-only.
 - [ ] Re-mirror SF from the current live build when network access allows (compare `world/index.json`)
 - [ ] Optional: re-enable Toronto people/traffic behind a toggle (see `docs/toronto-simulator-reference.md` for the exact switches + collision caveats)
 - [ ] Optional: trim `public/toronto/f/audio` (9.8 MB) / loading film (~4 MB) if repo size matters

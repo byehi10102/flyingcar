@@ -1,0 +1,16 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import ts from 'typescript';
+const source = fs.readFileSync(new URL('../src/loadingMetrics.ts', import.meta.url), 'utf8');
+const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext } });
+const { markCityLoad } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`);
+markCityLoad('toronto', 'start');
+markCityLoad('toronto', 'city');
+markCityLoad('toronto', 'ready');
+markCityLoad('toronto', 'start');
+markCityLoad('toronto', 'ready');
+assert.equal(performance.getEntriesByName('aero:toronto:start').length, 1);
+assert.equal(performance.getEntriesByName('aero:toronto:start-to-ready').length, 1);
+assert.ok(performance.getEntriesByName('aero:toronto:start-to-ready')[0].duration >= 0);
+assert.equal(performance.getEntriesByName('aero:sf:start-to-ready').length, 0);
+console.log('loading-metrics: timings recorded and retries replace prior samples');

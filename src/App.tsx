@@ -4,9 +4,7 @@ import { MobileControls } from './components/MobileControls';
 import { SupercarAvionicsHud } from './components/SupercarAvionicsHud';
 import { InputState, PhysicsEngine } from './physics/PhysicsEngine';
 import { TelemetryData } from './types/game';
-import { SupercarModel } from './vehicle/SupercarModel';
-import { buildManhattanCity } from './world/CityBuilder';
-import { ManhattanCity } from './world/ManhattanCity';
+import type { ManhattanCity } from './world/ManhattanCity';
 import type { CityWorld, MinimapData } from './world/CityWorld';
 import { generateWorldTextures } from './world/ProceduralTextures';
 import { LoadingCar3D } from './components/LoadingCar3D';
@@ -16,7 +14,8 @@ import { siteCityEnabled, setShoreProbe, SITE_FRAME_PATH } from './world/siteCit
 import { loadSanFranciscoCity, SF_FRAME_PATH, SfSiteWindow } from './world/SanFranciscoCity';
 import { loadTorontoCity, TOR_FRAME_PATH, TorontoSiteWindow } from './world/TorontoCity';
 import { gameToLocal } from './manhattan/world/siteCoords';
-import { QualitySetting, loadQualitySetting, saveQualitySetting, rendererPixelRatio, applySiteQuality } from './quality';
+import { QualitySetting, loadQualitySetting, saveQualitySetting, rendererPixelRatio, applySiteQuality, motionResolutionScale, applyMotionQuality } from './quality';
+import { markCityLoad } from './loadingMetrics';
 
 const INITIAL_TELEMETRY: TelemetryData = {
   mode: 'DRIVING',
@@ -218,8 +217,11 @@ export function App() {
     let cleanup: (() => void) | null = null;
 
     const init = async () => {
+      markCityLoad(cityId, 'start');
       try {
         // 1. Initialize WebGL Renderer with ACES Filmic Tone Mapping & Hardware Early-Z Depth Buffer
+        const { SupercarModel } = await import('./vehicle/SupercarModel');
+        if (disposed) return;
         const renderer = new THREE.WebGLRenderer({
           antialias: true,
           powerPreference: 'high-performance',
@@ -254,9 +256,11 @@ export function App() {
 
         // Quality setting → car renderer resolution (the city has its own hooks below).
         let currentQuality = qualityRef.current;
+        let motionScale = 1;
+        let motionCheckAt = 0;
         applyMainQualityRef.current = (q) => {
           currentQuality = q;
-          renderer.setPixelRatio(rendererPixelRatio(q));
+          renderer.setPixelRatio(rendererPixelRatio(q) * motionScale);
           renderer.setSize(window.innerWidth, window.innerHeight);
         };
 
@@ -425,6 +429,8 @@ export function App() {
         let cityWorld: CityWorld;
         let manhattan: ManhattanCity | null = null;
         if (cityId === 'manhattan') {
+          const { buildManhattanCity } = await import('./world/CityBuilder');
+          if (disposed) { renderer.dispose(); return; }
           const m = await buildManhattanCity((text, fraction) => {
             // Own setup/loading occupies the first ~55% of the bar; the embedded site takes it from there.
             if (!disposed) setLoading({ text, fraction: 0.02 + Math.max(0, Math.min(1, fraction / 0.85)) * 0.53 });
@@ -473,6 +479,7 @@ export function App() {
           cityWorld = tor;
         }
 
+        markCityLoad(cityId, 'city');
         const textures = generateWorldTextures();
         scene.environment = textures.envMap;
 
@@ -628,6 +635,7 @@ export function App() {
           }
           applySiteQuality(cityId, siteFrameRef.current?.contentWindow ?? null, qualityRef.current);
         }
+        markCityLoad(cityId, 'ready');
         setLoading(null);
 
         // Dev-only inspection hook for visual verification (not in production build)
@@ -767,7 +775,7 @@ export function App() {
         const onResize = () => {
           camera.aspect = window.innerWidth / window.innerHeight;
           camera.updateProjectionMatrix();
-          renderer.setPixelRatio(rendererPixelRatio(currentQuality));
+          renderer.setPixelRatio(rendererPixelRatio(currentQuality) * motionScale);
           renderer.setSize(window.innerWidth, window.innerHeight);
         };
 
@@ -812,6 +820,15 @@ export function App() {
           combinedInput.arrowRight = input.arrowRight || touch.arrowRight;
 
           const latestTelemetry = physics.update(rawDt, combinedInput);
+          if (now >= motionCheckAt) {
+            motionCheckAt = now + 1000;
+            const next = motionResolutionScale(physics.velocity.length() * 2.236936, latestTelemetry.mode === 'AIRBORNE', motionScale);
+            if (next !== motionScale) {
+              motionScale = next;
+              renderer.setPixelRatio(rendererPixelRatio(currentQuality) * motionScale);
+              applyMotionQuality(cityId, siteFrameRef.current?.contentWindow ?? null, motionScale);
+            }
+          }
           cityWorld.update(rawDt, physics.position);
           if (siteCity) syncSiteCamera();
           if (carShadow) {
@@ -879,6 +896,7 @@ export function App() {
           renderer.dispose();
         };
       } catch (err) {
+        markCityLoad(cityId, 'error');
         console.error('Game initialization failed:', err);
         if (!disposed) {
           setLoading({

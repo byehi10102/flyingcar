@@ -120,7 +120,7 @@ coarse can put the car on the hill above the bore until the tile refines.
   streaming orientation in `simulation.ts`, and desktop detail floors in `quality.ts`;
   `scripts/toronto-simulator-extcam.patch`); see `docs/toronto-simulator-reference.md`.
   1,749 files, 301.5 MB; the build is lazy-loaded the same way as on toronto.formandelement.com
-  (hashed `f/…` files; current main bundle `f/main.f4b939c6.js`, 5.64 MB).
+  (hashed `f/…` files; current main bundle `f/main.55c709e7.js`, 5.64 MB).
 - Visual parity with the website: the rebuilt local site and live
   `https://toronto.formandelement.com/?ui=0&place=cityhall&weather=clear&season=summer&hour=15&clock=0`
   were captured side by side (`tor-cmp-local.png` / `tor-cmp-live.png`, 1280×720, headless

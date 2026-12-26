@@ -5,7 +5,7 @@
  * pinned at the commit in scripts/toronto-simulator-pin.txt.
  *
  * Usage:
- *   node scripts/build-toronto-site.mjs <path-to-toronto-simulator-checkout>
+ *   node scripts/build-toronto-site.mjs <path-to-toronto-simulator-checkout> [--patch-only]
  *   (or set TORONTO_SIMULATOR_DIR)
  *
  * Needs Bun (https://bun.sh) on PATH. Local changes synchronize the external camera/player,
@@ -60,14 +60,40 @@ if (!player.includes(cameraAndPlayer)) {
   if (!player.includes(cameraOnly)) throw new Error('Toronto external camera hook changed upstream');
   writeFileSync(playerPath, player.replace(cameraOnly, cameraAndPlayer));
 }
-const simulationPath = join(src, 'src', 'app', 'simulation.ts');
-let simulation = readFileSync(simulationPath, 'utf8');
-const oldApply = 'else p.apply(cam); D.apply(cam, dt);';
-const syncedApply = 'else { p.apply(cam); yaw = p.yaw; pitch = p.pitch; } D.apply(cam, dt);';
-if (!simulation.includes(syncedApply)) {
-  if (!simulation.includes(oldApply)) throw new Error('Toronto camera application changed upstream');
-  writeFileSync(simulationPath, simulation.replace(oldApply, syncedApply));
+function patchSource(file, edits) {
+  const path = join(src, 'src', file);
+  const initial = readFileSync(path, 'utf8');
+  let text = initial;
+  for (const [before, after] of edits) {
+    const needle = text.includes(after) ? after : before;
+    if (!text.includes(needle) || text.indexOf(needle) !== text.lastIndexOf(needle)) {
+      throw new Error(`Unexpected Toronto source in ${file}: ${before}`);
+    }
+    if (needle === before) text = text.replace(before, () => after);
+  }
+  if (text !== initial) writeFileSync(path, text);
 }
+
+patchSource('shared/device.ts', [[
+  'const asked = KINDS.find',
+  "export const CITY_ONLY = new URLSearchParams(typeof location === 'undefined' ? '' : location.search).get('cityOnly') === '1';\nconst asked = KINDS.find",
+]]);
+patchSource('app/simulation.ts', [
+  ["import { fetchCity, World }", "import { CITY_ONLY } from '../shared/device.ts';\nimport { fetchCity, World }"],
+  ['else p.apply(cam); D.apply(cam, dt);', 'else { p.apply(cam); yaw = p.yaw; pitch = p.pitch; } D.apply(cam, dt);'],
+  ['this.sound = createSoundscape();', 'this.sound = CITY_ONLY ? null : createSoundscape();'],
+  ['w.renderer.scale = this.quality.scale;', 'w.renderer.scale = this.quality.scale * Math.min(1, Math.max(0.92, Number((globalThis as unknown as { __aeroMotionScale?: number }).__aeroMotionScale) || 1));'],
+]);
+patchSource('app/world.ts', [
+  ["import { DEVICE, LEAN }", "import { CITY_ONLY, DEVICE, LEAN }"],
+  ['if (this.sim?.far) { this.farTraffic', 'if (!CITY_ONLY && this.sim?.far) { this.farTraffic'],
+]);
+// castAhead precompiles these even without a FarTraffic instance. FarTrees is city geometry.
+patchSource('app/cast.ts', [
+  ["import { LEAN } from '../shared/device.ts';", "import { CITY_ONLY, LEAN } from '../shared/device.ts';"],
+  ['for (const n in KERNELS) kernelAhead(device, n, KERNELS[n]!);', "for (const n in KERNELS) { if (CITY_ONLY && (n === 'FarPlace' || n === 'FarLamps')) continue; kernelAhead(device, n, KERNELS[n]!); }"],
+  ['for (const p of parts(rooms)) { await breathe();', "for (const p of parts(rooms)) { if (CITY_ONLY && ['FarCar', 'FarBox', 'FarShade', 'FarPool', 'FarGlow'].includes(p.name)) continue; await breathe();"],
+]);
 // Desktop Auto favors building detail over 60 FPS; keep upstream phone memory caps.
 const qualityPath = join(src, 'src', 'app', 'quality.ts');
 let quality = readFileSync(qualityPath, 'utf8');
@@ -98,6 +124,10 @@ if (!mainSrc.includes('__torBoot')) {
   writeFileSync(mainPath, mainSrc);
   console.log('patched src/main.ts (__torBoot progress hook)');
 }
+
+const startupCheck = spawnSync(process.execPath, [join(repo, 'tests', 'toronto-city-startup.test.mjs'), src], { stdio: 'inherit' });
+if (startupCheck.status !== 0) process.exit(startupCheck.status ?? 1);
+if (process.argv[3] === '--patch-only') process.exit(0);
 
 // 2. Build the site with Bun.
 const run = (args, cwd) => {
