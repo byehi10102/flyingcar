@@ -562,6 +562,11 @@ export function App() {
             tickWait();
             let siteReady = false;
             while (!disposed && performance.now() - waitStart < 300000) {
+              const siteMessage = sw?.document.getElementById('stopped')?.textContent?.trim();
+              if (siteMessage) {
+                cancelAnimationFrame(rafWait);
+                throw new Error(siteMessage.replace(/\s+/g, ' ').trim().slice(0, 400));
+              }
               try {
                 const fw = sw && sw.__fw;
                 const ctx = sw && sw.__siteCtx;
@@ -608,8 +613,10 @@ export function App() {
               }
             }
             cancelAnimationFrame(rafWait);
+            if (disposed) return;
+            if (!siteReady) throw new Error('Manhattan timed out while loading the city. Please retry or choose another city.');
             syncSiteCamera();
-            emit(siteReady ? 'Ready' : 'Starting city', 1);
+            emit('Ready', 1);
             await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
             await new Promise<void>((resolve) => setTimeout(resolve, 120));
           } else {

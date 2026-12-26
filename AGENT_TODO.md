@@ -17,6 +17,7 @@
 - [x] Toronto desktop detail priority (user requested): Auto rungs 6–10, Balanced rung 6; preserve upstream handheld memory caps and Performance/Ultra presets. Clamp saved quality and transitions; skip redundant quality resets. Synchronize external camera/player and streaming orientation. Built main f/main.f4b939c6.js; original city assets retained.
 - [x] Toronto visual check: Auto stayed at 960×538 and lod 1 (previously 520×290/lod 1.8) at rest and after ~360 m driving, 24–46 city FPS, no runtime errors or missing responses. Detail/reset/phone-cap tests added. SF timeout now reports failure instead of entering an unfinished city.
 - [ ] Physical iPhone Safari verification: need device/iOS version and exact error if problems persist.
+- [x] Windows WebKit diagnostic: OffscreenCanvas/WebGPU unavailable; Manhattan/SF cannot load here and Toronto shows its requirement. Surface Manhattan's embedded startup error and fail its timeout explicitly; regression checks cover both paths. Do not label this a Safari pass.
 
 ### Follow-ups
 - [ ] Re-mirror SF from the current live build when network access allows (compare `world/index.json`)

@@ -156,6 +156,13 @@ coarse can put the car on the hill above the bore until the tile refines.
   façades, signs, trees and road surfaces. The moving capture includes smoke from car damage.
 - Mobile loading evidence above uses Chrome with an iPhone UA and viewport, not a physical
   iPhone; it does not establish Safari/iOS compatibility by itself.
+- Windows Playwright WebKit 27.2 lacks OffscreenCanvas and WebGPU in this installation.
+  Manhattan reports its unsupported-browser message, SF fails its OffscreenCanvas initialization,
+  and Toronto correctly shows the WebGPU requirement. These are failed city loads in this test
+  environment, not successful Safari validation. The Manhattan host now surfaces `#stopped`
+  immediately and treats its loading deadline as a failure instead of showing an unfinished city.
+  A follow-up WebKit check passed: the host displayed the startup error and its “Choose another
+  city” button returned to the picker.
 - WebGPU required by the upstream engine; non-WebGPU browsers (or iOS before 26) get a clear
   loading-screen error with a way back to the picker.
 
