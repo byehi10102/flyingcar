@@ -37,6 +37,19 @@ static host.
 - The React HUD state updates at ~10 Hz while the 3D render loop and physics stay at full rate.
 
 ## Graphics quality
+**City streaming:** San Francisco waits for its spawn tiles, not unrelated background work.
+Manhattan's embedded streamer follows the car's position, releases distant rendered tiles and
+reuses its decoded world packs when revisiting. Toronto bakes its procedural building facades
+into 143 spatial tiles per quality tier; city-only startup downloads and uploads only the tiles
+intersecting a 1.9 km circle around spawn (950 m on handhelds), keeping its horizon visible.
+The circle follows the chase camera, expands with altitude, and restores evicted tiles from their
+content-hashed cached files when revisiting. Toronto still builds the shared base map, terrain,
+landmarks and collision data at startup.
+
+Runtime faults show a full-screen message with **Try again** and **Choose another city**. This
+includes the host and same-origin city frames, unhandled rejections, reported engine errors,
+graphics context loss, and failed same-origin script/image/stylesheet loads.
+
 A slim **Quality** bar sits in the HUD (under the quick-action buttons) and on the city picker:
 **Auto** (default), **Performance**, **Balanced**, **Ultra**. The choice is saved in
 `localStorage` (`aero.quality`) and applied live without reloading the city (`src/quality.ts`):

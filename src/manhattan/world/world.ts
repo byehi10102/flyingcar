@@ -253,6 +253,15 @@ export class World {
         const dx = Math.max(WX0 + c.cx * CHUNK - focus.x, 0, focus.x - (WX0 + (c.cx + 1) * CHUNK));
         const dz = Math.max(WZ0 + c.cz * CHUNK - focus.z, 0, focus.z - (WZ0 + (c.cz + 1) * CHUNK));
         const d = Math.hypot(dx, dz);
+        // Keep the decoded source map for revisits, not every GPU mesh ever visited.
+        if (d > this.FAR_R + 480) {
+          if (c.far) { this.dispose(c.far); c.far = undefined; }
+          if (c.near) {
+            this.dispose(c.near); c.near = undefined;
+            c.propGrid = undefined; c.barriers = undefined; c.barrierGrid = undefined;
+          }
+          return;
+        }
         const wantNear = d < this.NEAR_R, keepNear = d < this.NEAR_R + 240;
         if (wantNear && !c.near && !c.nearQ) { c.nearQ = true; this.tasks.push({ gen: this.buildNearChunk(c), prio: d - 100000, chunk: c, kind: 'near' }); }
         if (!wantNear && !c.far && !c.farQ && d < this.FAR_R) { c.farQ = true; this.tasks.push({ gen: this.buildFarChunk(c), prio: d, chunk: c, kind: 'far' }); }

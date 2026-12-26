@@ -165,6 +165,13 @@ export function App() {
     setQuality(q);
   }, []);
 
+  useEffect(() => {
+    // React owns this subtree. Unmount it on a fatal fault so animation and iframe workers stop.
+    const stop = () => setCityId(null);
+    window.addEventListener('aero-game-stopped', stop);
+    return () => window.removeEventListener('aero-game-stopped', stop);
+  }, []);
+
   // Live-apply quality changes to the car renderer and the embedded city engine.
   useEffect(() => {
     applyMainQualityRef.current?.(quality);
@@ -267,6 +274,7 @@ export function App() {
         // The city renderer runs in the same-origin iframe beneath this canvas.
         // Feed it our camera pose in its world frame so the city streams around the car.
         const camDir = new THREE.Vector3();
+        const streamEye = new THREE.Vector3();
         const syncSiteCamera = () => {
           if (!siteCity) return;
           const siteWin = siteFrameRef.current?.contentWindow as
@@ -274,6 +282,7 @@ export function App() {
                 __extCam?: unknown;
                 __shoreHooked?: boolean;
                 __siteCtx?: {
+                  eye?: THREE.Vector3;
                   world?: {
                     footing?: (x: number, z: number, y: number, out: { y: number; nx: number; ny: number; nz: number; kind: string }) => unknown;
                   };
@@ -316,6 +325,12 @@ export function App() {
             ? [camera.position.x, camera.position.z]
             : gameToLocal(camera.position.x, camera.position.z);
           const q = camera.quaternion;
+          // BikeNYC otherwise prioritizes its parked rider's map eye over the external camera.
+          if (!isSf && siteWin.__siteCtx && physicsRef.current) {
+            const car = physicsRef.current.position;
+            const [x, z] = gameToLocal(car.x, car.z);
+            siteWin.__siteCtx.eye = streamEye.set(x, car.y, z);
+          }
           siteWin.__extCam = {
             pos: { x: lx, y: camera.position.y, z: lz },
             quat: { x: q.x, y: q.y, z: q.z, w: q.w },
@@ -637,6 +652,7 @@ export function App() {
         }
         markCityLoad(cityId, 'ready');
         setLoading(null);
+        if (disposed) return;
 
         // Dev-only inspection hook for visual verification (not in production build)
         if (import.meta.env.DEV) {
@@ -804,6 +820,8 @@ export function App() {
         };
 
         const animate = (now: number) => {
+          // Effect cleanup runs after paint; stop now if the city subtree was already removed.
+          if (disposed || !container.isConnected) return;
           animationFrameId = requestAnimationFrame(animate);
           const rawDt = (now - lastTime) / 1000;
           lastTime = now;
@@ -911,6 +929,7 @@ export function App() {
     void init();
     return () => {
       disposed = true;
+      physicsRef.current = null;
       setShoreProbe(null);
       cleanup?.();
     };

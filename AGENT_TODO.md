@@ -2,6 +2,13 @@
 
 ## Current goal: real Toronto model from GitHub, verified mirrors, quality bar, 2D loader
 
+### Done (2026-12-26): spawn streaming and recoverable faults
+- [x] `public/game-fault.js` installed before React and in all three city entry pages: first host/iframe exception, rejection, failed asset, context loss, engine `console.error` or preload error shows "Game interrupted" with Try again / Choose another city, stops the city and removes its iframe. Live frame fault probes + `tests/game-fault.test.mjs` pass; host loop now exits when its subtree is detached before React passive cleanup.
+- [x] SF gates entry on the spawn tile band (`world.settled`, `total > 0`, `done === total`) instead of unrelated background `world.busy`; existing speed-led streaming focus remains. SF spawn readiness + roundtrip + fault recovery probe passed.
+- [x] Manhattan embedded BikeNYC streamer follows the car (`__siteCtx.eye`), packs 9→12 on a move east, returned spawn with 12 cached packs and 232 flat tiles / 5.07 M tile triangles / 0 waiting; host local world disposes near/far meshes beyond `FAR_R + 480 m`. Live probe + screenshots pass.
+- [x] Toronto facades baked at build time into 143 content-hashed tiles per tier (`scripts/bake-toronto-facades.mjs`, `scripts/toronto-facade-stream.ts` in the pinned upstream patch). City-only startup downloads only the spawn circle: desktop 84/143 tiles (12.99 MB), phone 41/143 (6.03 MB); circle follows camera, widens with altitude, evicts beyond radius + 320 m and restores cached tiles. Live probe 84→86 (move)→98 (fly)→116 distinct/122 requests (return) passed.
+- [x] WebGL2 fallback explicitly cancelled in docs; Toronto stays on upstream WebGPU. `scripts/toronto-simulator-extcam.patch` resynchronized with all 12 modified/new upstream files.
+
 ### Done (2026-12-25)
 - [x] Toronto is built from https://github.com/hhaidar/toronto-simulator (commit `f0db0261…`, `scripts/build-toronto-site.mjs`) into `public/toronto/` (1,749 files, 301.5 MB); old local `toronto-city.bin` model and generator removed
 - [x] Two upstream hooks (`scripts/toronto-simulator-extcam.patch`): `src/app/player.ts` fly-mode camera follows `window.__extCam`; `src/main.ts` sets `window.__torBoot = sim` while loading so the loader shows real `state.{loading,loadingLabel}` progress (300 s limit for cold 300 MB + WebGPU loads); district names from `__sim.state` (`SHERATON CENTRE — QUEEN ST W`), minimap from `world.streets.edges`; rebuilt main `f/main.3412b5aa.js`
@@ -23,7 +30,7 @@
 - [x] First lightweight-city milestone: split cached host/car/Manhattan bundles; Toronto/SF avoid ~2.8 MB gzip CityBuilder. Add Performance API loading markers. Toronto cityOnly skips sound/far-traffic initialization and shaders while retaining coupled static-world setup.
 - [x] User requested only a slight quality reduction at extreme speed: cap temporary resolution scale at 0.92, with hysteresis/one-second checks, normal resolution restored when slowing. Preserve texture/geometry detail and Toronto output/LOD. Fixed-camera injected-speed check passed 960×538 → 880×494 → 960×538.
 - [x] Offline district prototype using original Toronto worker: four civic landmarks, 21 exact buffers, both LODs/material metadata roundtripped; ~1.23 MB gzip. Not integrated into gameplay; see docs/toronto-district-prototype.md.
-- [ ] Next renderer milestone: render original exported district/materials through WebGL2 and visually compare before production integration. Toronto remains WebGPU-only.
+- [x] User ruled out a WebGL2 fallback. Keep Toronto's original WebGPU renderer; prioritize spawn-centered streaming and visible error recovery instead.
 - [ ] Re-mirror SF from the current live build when network access allows (compare `world/index.json`)
 - [ ] Optional: re-enable Toronto people/traffic behind a toggle (see `docs/toronto-simulator-reference.md` for the exact switches + collision caveats)
 - [ ] Optional: trim `public/toronto/f/audio` (9.8 MB) / loading film (~4 MB) if repo size matters

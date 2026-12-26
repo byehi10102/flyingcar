@@ -117,10 +117,13 @@ coarse can put the car on the hill above the bore until the tile refines.
   2026-12-25; adds the smaller worker-built landmarks, level shop signs / Exhibition Place
   streets, faster load and versioned-file waiting) with integration patches (`src/app/player.ts`
   camera `__extCam`, `src/main.ts` `__torBoot = sim` for loading progress, synchronized
-  streaming orientation in `simulation.ts`, and desktop detail floors in `quality.ts`;
-  `scripts/toronto-simulator-extcam.patch`); see `docs/toronto-simulator-reference.md`.
-  1,749 files, 301.5 MB; the build is lazy-loaded the same way as on toronto.formandelement.com
-  (hashed `f/…` files; current main bundle `f/main.55c709e7.js`, 5.64 MB).
+  streaming orientation in `simulation.ts`, desktop detail floors in `quality.ts`, and baked
+  spawn-streamed facades in `workers/site.ts`, `world/city.ts`, `world/city-render.ts` and
+  `world/aero-facade-stream.ts`; `scripts/toronto-simulator-extcam.patch`); see
+  `docs/toronto-simulator-reference.md`. 2,037 files, 337.3 MiB (353.7 MB) including 286 baked
+  facade tile files and 2 indexes; the build is lazy-loaded the same way as on
+  toronto.formandelement.com (hashed `f/…` files; current main bundle `f/main.b1dffa45.js`,
+  5.65 MB).
 - Visual parity with the website: the rebuilt local site and live
   `https://toronto.formandelement.com/?ui=0&place=cityhall&weather=clear&season=summer&hour=15&clock=0`
   were captured side by side (`tor-cmp-local.png` / `tor-cmp-live.png`, 1280×720, headless

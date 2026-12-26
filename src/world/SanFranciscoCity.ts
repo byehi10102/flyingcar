@@ -1446,8 +1446,8 @@ export async function loadSanFranciscoCity(
       progress = Math.max(progress, 0.44 + 0.44 * frac + 0.06 * creep);
       emit('Building San Francisco streets', Math.min(0.95, progress));
       const settled = world.settled(SF_SPAWN.x, SF_SPAWN.z, band.settle);
-      const busy = Number(world.busy) || 0;
-      const ready = (scoot?.ready === true || elapsed > 8000) && settled && busy === 0;
+      // Distant prefetch can stay busy throughout a drive; only the spawn circle gates entry.
+      const ready = (scoot?.ready === true || elapsed > 8000) && settled && total > 0 && done === total;
       if (ready) { loaded = true; break; }
     }
     await new Promise<void>((resolve) => setTimeout(resolve, 150));

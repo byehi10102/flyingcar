@@ -1,0 +1,18 @@
+/** Build-time only. Tree-shaken from the worker. Keep building/wall order identical to build(). */
+export async function bakeFacades(lean: boolean) {
+  const [streets, buildings, yards, horizon, rise, parking] = await Promise.all([
+    fetchLines<StreetsFile>('/data/streets.json'), fetchLines<BuildingsFile>('/data/buildings.json'),
+    fetchAllYards(), maybe<HorizonFile>('/data/horizon.json'), maybe<RiseFile | LandFile>(lean ? LAND_PHONE : LAND_PATH),
+    fetchLines<ParkingFile>('/data/parking.json').catch(() => null),
+  ]);
+  setLand(rise);
+  const extras = LANDMARKS.flatMap(d => d.build().buildings ?? []);
+  readyStreets(streets, buildings, yards);
+  if (parking) addParking(streets, parking);
+  const taken = LANDMARKS.flatMap(d => d.clear), decks = new Set(parking?.garages.map(g => g.osm));
+  const city = buildCity(buildings, new PrimList(), { skip: b => insideAny(taken, b.outer) || !!(b.osm && decks.has(b.osm)),
+    extra: extras, far: horizon ? horizonBuildings(horizon) : [] });
+  const chunks = city.chunks.filter(c => !c.far);
+  for (const c of chunks) { const q = cutToLand(c.positions, 4, c.indices, WALLS); c.positions = q.v as typeof c.positions; c.indices = q.idx as typeof c.indices; }
+  return chunks;
+}

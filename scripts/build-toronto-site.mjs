@@ -9,7 +9,8 @@
  *   (or set TORONTO_SIMULATOR_DIR)
  *
  * Needs Bun (https://bun.sh) on PATH. Local changes synchronize the external camera/player,
- * expose loading progress, and preserve desktop city detail in Auto/Balanced.
+ * expose loading progress, preserve desktop city detail in Auto/Balanced, bake procedural
+ * facades into spatial tiles for city-only streaming, and skip unused far systems.
  * These changes are recorded in scripts/toronto-simulator-extcam.patch.
  * The city model and assets are the upstream production build,
  * including its data, textures, workers and licence files.
@@ -88,6 +89,66 @@ patchSource('app/world.ts', [
   ["import { DEVICE, LEAN }", "import { CITY_ONLY, DEVICE, LEAN }"],
   ['if (this.sim?.far) { this.farTraffic', 'if (!CITY_ONLY && this.sim?.far) { this.farTraffic'],
 ]);
+cpSync(join(repo, 'scripts', 'toronto-facade-stream.ts'), join(src, 'src/world/aero-facade-stream.ts'));
+const bakeMarker = '/** What the page asks a worker for:';
+const bakeEntry = readFileSync(join(repo, 'scripts/toronto-bake-entry.txt'), 'utf8').trim();
+patchSource('workers/site.ts', [[bakeMarker, `${bakeEntry}\n\n${bakeMarker}`]]);
+// The worker still makes collision/ray/material records in their original order. The render-only
+// vertex and index streams have been baked, so avoid allocating and transferring them at startup.
+patchSource('world/city.ts', [
+  ['/** start from this height field', 'bakedFacades?: boolean; /** start from this height field'],
+  ['if (!part) parts.set(key, (part = { p: [], i: [] }));', `if (!part) {
+      if (key >= 0 && opts.bakedFacades) part = omitted;
+      else parts.set(key, (part = { p: [], i: [] }));
+    }`],
+  ['const parts = new Map<number,', 'const sink: number[] = []; sink.push = () => 0;\n  const omitted = { p: sink, i: sink };\n  const parts = new Map<number,'],
+]);
+patchSource('workers/site.ts', [
+  ['shares: readonly MessagePort[] = []): Promise<void>', 'shares: readonly MessagePort[] = [], bakedFacades = false): Promise<void>'],
+  ['buildCity(buildings, prims, { height, skip:', 'buildCity(buildings, prims, { height, bakedFacades, skip:'],
+  ['page: string; all: boolean; lean: boolean; shares:', 'page: string; all: boolean; lean: boolean; bakedFacades?: boolean; shares:'],
+  ['build(o.all, tell, o.lean, o.shares)', 'build(o.all, tell, o.lean, o.shares, o.bakedFacades)'],
+]);
+patchSource('app/jobs.ts', [
+  ["import { LEAN, withDevice }", "import { CITY_ONLY, LEAN, withDevice }"],
+  ['start({ page, all, lean: LEAN, shares:', 'start({ page, all, lean: LEAN, bakedFacades: CITY_ONLY, shares:'],
+]);
+const renderPath = join(src, 'src/world/city-render.ts');
+if (!readFileSync(renderPath, 'utf8').includes('const files: FacadeFile[]')) {
+patchSource('world/city-render.ts', [
+  ["import type { CityData }", "import { FacadeStream } from './aero-facade-stream.ts';\nimport { CITY_ONLY, LEAN } from '../shared/device.ts';\nimport { whereabouts } from '../render/late.ts';\nimport type { CityData }"],
+  ['Promise<{ list: pc.MeshInstance[];', 'Promise<{ update?: (cam: {x:number;y:number;z:number}) => void; list: pc.MeshInstance[];'],
+  ['await each(city.chunks, (c) => {', "const draw = (c: CityData['chunks'][number]) => {"],
+  ['mi.cull = true; list.push(mi);', `mi.cull = true; return mi;
+  };
+  const stream = CITY_ONLY ? new FacadeStream(LEAN ? 950 : 1900,
+    c => { const mi = draw(c); r.gLayer.addMeshInstances([mi], true); return mi; },
+    mi => { r.gLayer.removeMeshInstances([mi], true); mi.destroy(); }) : undefined;
+  if (stream) device.once('destroy', () => stream.stop());
+  await each(city.chunks, c => {
+    if (stream && !c.far) stream.remember(c); else list.push(draw(c));`],
+  ['return { list, walls: near };', 'if (stream) await stream.spawn(whereabouts());\n  return { list, walls: near, update: stream && (cam => stream.update(cam)) };'],
+]);
+patchSource('world/city-render.ts', [
+  ["import { FacadeStream }", "import { at } from '../shared/at.ts';\nimport { FacadeStream, type FacadeFile }"],
+  ['if (stream) await stream.spawn(whereabouts());', `if (stream) {
+    // A main-thread worker fallback can supply local chunks; never render both sources.
+    if (!city.chunks.some(c => !c.far)) {
+      const response = await fetch(at('/facades/' + (LEAN ? 'phone' : 'desktop') + '/index.json'));
+      if (!response.ok) throw Error('Toronto facade index could not load');
+      const files: FacadeFile[] = await response.json();
+      for (const f of files) stream.file({ ...f, path: at(f.path) });
+    }
+    await stream.spawn(whereabouts());
+  }`],
+]);
+}
+patchSource('app/world.ts', [
+  ['export class World {', 'export class World {\n  private updateFacadeCircle?: (cam: {x:number;y:number;z:number}) => void;'],
+  ['const { walls } = await addCity', 'const { walls, update: updateFacadeCircle } = await addCity'],
+  ['this.staticTriangles = this.city.chunks.reduce', 'this.updateFacadeCircle = updateFacadeCircle;\n    this.staticTriangles = this.city.chunks.reduce'],
+  ['this.setSeason(env.season); this.night = env.night;', 'this.updateFacadeCircle?.(cam);\n    this.setSeason(env.season); this.night = env.night;'],
+]);
 // castAhead precompiles these even without a FarTraffic instance. FarTrees is city geometry.
 patchSource('app/cast.ts', [
   ["import { LEAN } from '../shared/device.ts';", "import { CITY_ONLY, LEAN } from '../shared/device.ts';"],
@@ -135,6 +196,7 @@ const run = (args, cwd) => {
   if (r.status !== 0) process.exit(r.status ?? 1);
 };
 if (!existsSync(join(src, 'node_modules'))) run(['install'], src);
+for (const tier of ['desktop', 'phone']) run([`"${join(repo, 'scripts/bake-toronto-facades.mjs')}"`, `"${src}"`, tier], src);
 run(['run', 'build'], src);
 
 // 3. Swap the fresh build into public/toronto.
@@ -148,6 +210,7 @@ cpSync(dist, out, { recursive: true });
 
 // 4. Self-check: the entry page must load a hashed main bundle from ./f/.
 const html = readFileSync(join(out, 'index.html'), 'utf8');
+writeFileSync(join(out, 'index.html'), html.replace('<head>', '<head><script src="../game-fault.js"></script>'));
 if (!/\.\/f\/main\.[0-9a-f]+\.js/.test(html)) {
   console.error('public/toronto/index.html does not reference ./f/main.<hash>.js');
   process.exit(1);

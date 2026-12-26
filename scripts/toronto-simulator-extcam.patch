@@ -18,6 +18,28 @@ index ea89d29..62422bc 100644
 -  r.stage(); try { if (!LEAN) for (const n in KERNELS) kernelAhead(device, n, KERNELS[n]!); for (const p of parts(rooms)) { await breathe(); if (p.late) later(() => ask(p), 1, p.name); else ask(p); } if (lakeSeen(whereabouts())) sea(); else later(sea, 1, 'WaterLight'); } catch (err) { console.warn('programs are compiled when the city stands:', err); } finally { r.strike(); for (const [n, had] of lent) device.scope.resolve(n).setValue(had); }
 +  r.stage(); try { if (!LEAN) for (const n in KERNELS) { if (CITY_ONLY && (n === 'FarPlace' || n === 'FarLamps')) continue; kernelAhead(device, n, KERNELS[n]!); } for (const p of parts(rooms)) { if (CITY_ONLY && ['FarCar', 'FarBox', 'FarShade', 'FarPool', 'FarGlow'].includes(p.name)) continue; await breathe(); if (p.late) later(() => ask(p), 1, p.name); else ask(p); } if (lakeSeen(whereabouts())) sea(); else later(sea, 1, 'WaterLight'); } catch (err) { console.warn('programs are compiled when the city stands:', err); } finally { r.strike(); for (const [n, had] of lent) device.scope.resolve(n).setValue(had); }
  }
+diff --git a/src/app/jobs.ts b/src/app/jobs.ts
+index 20679b6..637db8b 100644
+--- a/src/app/jobs.ts
++++ b/src/app/jobs.ts
+@@ -8,7 +8,7 @@ import { spent } from '../render/gpu.ts';
+ import { late as lateOnes, seenFrom, type Late } from '../render/late.ts';
+ import { at } from '../shared/at.ts';
+ import { unpacked } from '../shared/bundle.ts';
+-import { LEAN, withDevice } from '../shared/device.ts';
++import { CITY_ONLY, LEAN, withDevice } from '../shared/device.ts';
+ import { lineFree } from '../shared/line.ts';
+ import { hire, inTurn } from '../shared/room.ts';
+ import type { LaidGround, Order, PackedLandmark, PackedRays, PackedShare, PackedSite, PackedTop } from '../workers/site.ts';
+@@ -69,7 +69,7 @@ export function prepareSite(all: boolean): { site: Promise<PackedSite & { ids: U
+   const hear = (m: FromSite): void => { if (m.rings) rings.ok(m.rings); else if (m.rays) rays.ok(m.rays); else if (m.site) { site.ok(m.site); if (alone || !SHARES) { shares.ok([]); laid.ok(null); } } else if (m.top) top.ok(m.top); else if (m.share && had.push(m.share) === SHARES) shares.ok(had); else if (m.laid) laid.ok(m.laid); };
+   const fail = (e: Error): void => { if (alone) return; alone = true; for (const w of hired) w.terminate(); console.warn('the city is built on the main thread:', e); void (import(file) as Promise<{ build(all: boolean, tell: typeof hear, lean: boolean): Promise<void> }>).then((m) => m.build(all, hear, LEAN)).catch((err: Error) => { for (const q of [rings, site, top, rays, shares, laid]) q.no(err); }); };
+   const start = (order: Order, transfer: Transferable[]): void => { const w = hire(withDevice(file), { type: 'module' }); hired.push(w); w.onmessage = ({ data }: MessageEvent<FromSite & { error?: string }>) => { if (alone) return; if (data.error) { fail(new Error(data.error)); return; } hear(data); if (data.top || data.laid || (data.share && !data.share.lays)) w.terminate(); }; w.onerror = (e) => fail(new Error(`site worker: ${e.message}`)); w.postMessage(order, transfer); };
+-  const page = document.baseURI, ways = Array.from({ length: SHARES }, () => new MessageChannel()); start({ page, all, lean: LEAN, shares: ways.map((c) => c.port1) }, ways.map((c) => c.port1)); ways.forEach(({ port2 }, k) => start({ page, k, of: SHARES, port: port2 }, [port2]));
++  const page = document.baseURI, ways = Array.from({ length: SHARES }, () => new MessageChannel()); start({ page, all, lean: LEAN, bakedFacades: CITY_ONLY, shares: ways.map((c) => c.port1) }, ways.map((c) => c.port1)); ways.forEach(({ port2 }, k) => start({ page, k, of: SHARES, port: port2 }, [port2]));
+   const lods = (l: { lods: PackedGeo[] }[]) => l.flatMap((q) => q.lods), name = (marks: PackedLandmark[], more: (PackedGeo | null)[], mats: readonly Mat[]): Uint16Array => { const ids = adopt([...marks.flatMap((m) => [m.geo, m.far, ...lods(m.pieces)]), ...more].filter((g) => !!g), mats); for (const m of marks) for (const q of m.statues?.list ?? []) q.mat = ids[q.mat]!; return ids; };
+   const sorted = rays.p.then((r) => sortPrims(r.prims, adopt([], r.mats))); sorted.catch(() => {});
+   return { rings: rings.p, top: top.p, rays: sorted, site: Promise.all([site.p, shares.p, laid.p]).then(([s, others, ground]) => {
 diff --git a/src/app/player.ts b/src/app/player.ts
 index 90e9402..e93bac8 100644
 --- a/src/app/player.ts
@@ -94,7 +116,7 @@ index 597e3a2..578beb2 100644
      }
      if (live) this.crowds(dt, interval);
 diff --git a/src/app/world.ts b/src/app/world.ts
-index 8621361..b09bfcf 100644
+index 8621361..b9b244b 100644
 --- a/src/app/world.ts
 +++ b/src/app/world.ts
 @@ -138,7 +138,7 @@ import { BELOW, SEATS, WHO } from '../sim/types.ts';
@@ -106,7 +128,25 @@ index 8621361..b09bfcf 100644
  import { inTurn, sweep } from '../shared/room.ts';
  import { Shelf } from '../world/shelf.ts';
  import { deepRooms } from '../render/floatmap.ts';
-@@ -325,7 +325,7 @@ export class World {
+@@ -157,6 +157,7 @@ export const fetchCity = async (): CityFiles => { const [buildings, streets, yar
+ const SOLID: ReadonlySet<number> = new Set([VT.Sedan, VT.Hatch, VT.Suv, VT.Taxi, VT.Pickup, VT.Van, VT.BoxTruck, VT.Bus, VT.TramFront, VT.TramMid, VT.TramRear, VT.Police, VT.Ambulance, VT.Electric, VT.Crossover, VT.Fastback, VT.Supercar, VT.SuperGt, VT.FireEngine, VT.Chauffeur, VT.TallHatch]);
+
+ export class World {
++  private updateFacadeCircle?: (cam: {x:number;y:number;z:number}) => void;
+   renderer!: Renderer; objects!: Objects; collider!: Collider;
+   buildings!: BuildingsFile; streets!: StreetsFile; city!: CityData; ground!: GroundMesh; height!: Float32Array;
+   /** The streets below the railway at Union Station. */ underpass?: Underpasses; /** The lifts and the observation level of the CN Tower. */ tower?: Tower; /** The lifts to the bars on the roofs. */ lift!: RoofLift;
+@@ -244,7 +245,8 @@ export class World {
+     await rest(); this.rooms.attach(this.city.shops, this.city.lobbies, wb.shops);
+     if (!LEAN) { const { x, z } = whereabouts(); late.hold(true); void here.then(() => this.rooms.ahead(x, z)).finally(() => late.hold(false)); } // what one sees first through the glass comes before the other large pictures
+     const art = await sign?.art, signs = art ?? arrayTexture(device, 'signs', [new Uint8Array(16).fill(sign ? 0 : 255)], 2, true); if (sign && !art) sign.tiles = []; // (and nothing is painted on the glass)
+-    const edges = await edgesP; await rest(); addGround(device, r, this.ground, wb, edges); await breathe(); const { walls } = await addCity(device, r, this.city, wb, { stickers, signs, near: this.rooms.near });
++    const edges = await edgesP; await rest(); addGround(device, r, this.ground, wb, edges); await breathe(); const { walls, update: updateFacadeCircle } = await addCity(device, r, this.city, wb, { stickers, signs, near: this.rooms.near });
++    this.updateFacadeCircle = updateFacadeCircle;
+     this.staticTriangles = this.city.chunks.reduce((n, c) => n + c.indices.length / 3, 0) + this.ground.indices.length / 3; if (LEAN) {
+       const g = this.ground;
+       spent(g.vertices, g.indices, g.segs, g.segCells, g.segIdx, g.marks);
+@@ -325,7 +327,7 @@ export class World {
        this.umbrellas.shut = shutOne; this.spare = new Spare(obj, spare); this.pastimes = new Pastimes(obj, hand.cigarette, hand.vape, hand.slots, (data, n) => this.fx.setSmokers(data, n)); this.pastimes.more = (data, n) => this.serving!.smoke(data, n); this.serving!.dry = () => this.fx.roof;
      } this.fleet = new Fleet(obj, this.vehicleSlots, World.MAX_VEHICLES, this.vehicleModels); this.finest = new Finest(obj, this.vehicleModels, this.fleet.kindOf);
      await rest(); if (this.crowd && people) { const { anim, meshes, base } = this.crowd; this.occupants = new Occupants(device, r.frame.buffer, { assets: people.a, anim, meshes, base, pictures: this.crowd.pictures }, vehicles, obj, () => r.images.depth); r.prePasses.push(this.occupants.pass); }
@@ -115,6 +155,14 @@ index 8621361..b09bfcf 100644
      await rest(); if (this.sim?.entries) this.doorways = new Doorways(this.sim.entries, this.city.shops, fronts.shops, this.rooms, this.guests, doors, this.umbrellas); if (this.guests) this.guests.onVisitors = (a, b) => { walls.setParameter('visitA', a); walls.setParameter('visitB', b); };
 
      await rest(); await mod.noiseAhead(); this.fx = new mod.WeatherFx({ device, frame: r.frame.buffer, cityHeight, lampMap, depth: tex2D(device, 'noDepth', 4, 4, pc.PIXELFORMAT_DEPTH, { filter: false }), blur: tex2D(device, 'noBlur', 4, 4, pc.PIXELFORMAT_RGBA16F) });
+@@ -390,6 +392,7 @@ export class World {
+   /** Nobody brakes for somebody on a roof, or below the street. */
+   private greet(cam: { x: number; y: number; z: number; walking: boolean }): void { const up = cam.walking && (this.collider.sky?.up(cam.x, cam.z, cam.y - 1.6) ?? false); if (cam.walking && (up || cam.y < 2.45) && !(this.metro?.under && cam.y < 0.9)) this.sim?.setPlayer(cam.x, cam.z, up && cam.y > 4); else this.sim?.setPlayer(1e6, 1e6); }
+   update(env: EnvState, dt: number, cam: { x: number; y: number; z: number; yaw: number; pitch: number; walking: boolean; /** At the wheel: other vehicles are met as boxes there, not as things to climb on. */ driving?: boolean }, lodScale: number): void {
++    this.updateFacadeCircle?.(cam);
+     this.setSeason(env.season); this.night = env.night; const r = this.renderer, s = this.sim;
+     if (s) {
+       if (dt > 0) { this.greet(cam); s.update(dt, cam, env); this.metro?.move(dt, env.hour, cam); }
 diff --git a/src/main.ts b/src/main.ts
 index 922af62..a3357ca 100644
 --- a/src/main.ts
@@ -140,3 +188,215 @@ index 2dd15f4..a6b108a 100644
  const asked = KINDS.find((k) => k === new URLSearchParams(typeof location === 'undefined' ? '' : location.search).get('device'));
  export const DEVICE: DeviceKind = asked ?? (typeof matchMedia === 'undefined' || !matchMedia('(pointer: coarse)').matches ? 'computer' : Math.min(screen.width, screen.height) < 600 ? 'phone' : 'tablet');
  /** Phones and tablets end a page that takes more than one to two gigabytes, the graphics chip's share included. */
+diff --git a/src/workers/site.ts b/src/workers/site.ts
+index 9d2d223..b15d0fa 100644
+--- a/src/workers/site.ts
++++ b/src/workers/site.ts
+@@ -118,7 +118,7 @@ export async function share(k: number, of: number, port: MessagePort, tell: Tell
+ function hears(port: MessagePort): () => Promise<FromShare> { const here: FromShare[] = [], wait: ((m: FromShare) => void)[] = []; port.onmessage = (e: MessageEvent<FromShare>) => { const w = wait.shift(); if (w) w(e.data); else here.push(e.data); }; return () => new Promise((ok) => { const m = here.shift(); if (m) ok(m); else wait.push(ok); }); }
+
+ /** `all`: the unfinished stations of the subway have open stairs in the pavement as well. `lean`, on phones: one landmark after the other is packed as soon as it stands, which has to wait for the height of the land. `shares`: to the workers that build the landmarks; without them it builds all of them itself. */
+-export async function build(all: boolean, tell: Tell, lean: boolean, shares: readonly MessagePort[] = []): Promise<void> {
++export async function build(all: boolean, tell: Tell, lean: boolean, shares: readonly MessagePort[] = [], bakedFacades = false): Promise<void> {
+   tell({ rings: [...LANDMARKS.flatMap((d) => d.clear), ...OWN_SIGNS] }, []); // (at once: the signs wait for it)
+   const files = Promise.all([fetchLines<StreetsFile>('/data/streets.json'), fetchLines<BuildingsFile>('/data/buildings.json'), fetchAllYards(), maybe<HorizonFile>('/data/horizon.json'), maybe<RiseFile | LandFile>(lean ? LAND_PHONE : LAND_PATH), maybe<MetroFile>('/data/metro.json'), fetchLines<ParkingFile>('/data/parking.json').catch(() => null), fetchHomes()]), others = shares.map(hears); files.catch(() => {}); // (awaited below)
+   if (lean) setLand((await files)[4]);
+@@ -129,7 +129,7 @@ export async function build(all: boolean, tell: Tell, lean: boolean, shares: rea
+   if (shares.length) { const { vertices, indices, marks, markCount, firm } = laid; shares[0]!.postMessage({ vertices, indices, marks, markCount, firm } satisfies Laying, [...new Set([vertices.buffer, indices.buffer, marks])] as Transferable[]); }
+   const known = shares.length ? (await Promise.all(others.map((next) => next()))).flatMap((m) => { if (!('known' in m)) return []; const ids = adopt([], m.mats); for (const [, { far }] of m.known) for (let i = 0; i < far.mat.length; i++) far.mat[i] = ids[far.mat[i]!]!; return m.known; }).sort((a, b) => a[0] - b[0]).map(([i, b]) => ({ d: LANDMARKS[i]!, b })) : own;
+   const taken = known.flatMap(({ d }) => d.clear), decks = new Set(parking?.garages.map((g) => g.osm)), cleared = (b: { outer: number[]; osm?: string }): boolean => insideAny(taken, b.outer) || !!(b.osm && decks.has(b.osm));
+-  const city = buildCity(buildings, prims, { height, skip: cleared, extra: known.flatMap(({ b }) => b.buildings ?? []), far: horizon ? horizonBuildings(horizon) : [] });
++  const city = buildCity(buildings, prims, { height, bakedFacades, skip: cleared, extra: known.flatMap(({ b }) => b.buildings ?? []), far: horizon ? horizonBuildings(horizon) : [] });
+   for (const { d, b } of own) if (moved(d)) lift(d, b); // (the workers have done it with theirs)
+   for (const { d, b } of known) modelPrims(b.far, d.x, d.z, d.yaw, prims, b.aloft ? null : height); for (const t of tops) modelPrims(t.far, t.x, t.z, 0, prims, t.roof ? height : null);
+   const express = buildExpressway(streets); for (const q of express.parts) modelPrims(q.geo, q.x, q.z, 0, prims, null); supportPrims(streets, prims); if (homes) homePrims(homes, prims);
+@@ -152,7 +152,26 @@ export async function build(all: boolean, tell: Tell, lean: boolean, shares: rea
+   const trim = buildTrim(list, heightAt, (x, z) => x > WORLD.minX - 100 && x < WORLD.maxX + 100 && z > WORLD.minZ - 100 && z < WORLD.maxZ + 100); tell({ top: { roof: roofItems(list, (x, z) => (above(x, z, 1.5) ? 1e3 : heightAt(x, z))), trim, track: cycleTrack(streets) } }, [trim.boxes.data, trim.balconies.data]);
+ }
+
++/** Build-time only. Tree-shaken from the worker. Keep building/wall order identical to build(). */
++export async function bakeFacades(lean: boolean) {
++  const [streets, buildings, yards, horizon, rise, parking] = await Promise.all([
++    fetchLines<StreetsFile>('/data/streets.json'), fetchLines<BuildingsFile>('/data/buildings.json'),
++    fetchAllYards(), maybe<HorizonFile>('/data/horizon.json'), maybe<RiseFile | LandFile>(lean ? LAND_PHONE : LAND_PATH),
++    fetchLines<ParkingFile>('/data/parking.json').catch(() => null),
++  ]);
++  setLand(rise);
++  const extras = LANDMARKS.flatMap(d => d.build().buildings ?? []);
++  readyStreets(streets, buildings, yards);
++  if (parking) addParking(streets, parking);
++  const taken = LANDMARKS.flatMap(d => d.clear), decks = new Set(parking?.garages.map(g => g.osm));
++  const city = buildCity(buildings, new PrimList(), { skip: b => insideAny(taken, b.outer) || !!(b.osm && decks.has(b.osm)),
++    extra: extras, far: horizon ? horizonBuildings(horizon) : [] });
++  const chunks = city.chunks.filter(c => !c.far);
++  for (const c of chunks) { const q = cutToLand(c.positions, 4, c.indices, WALLS); c.positions = q.v as typeof c.positions; c.indices = q.idx as typeof c.indices; }
++  return chunks;
++}
++
+ /** What the page asks a worker for: the city, or a share of the landmarks. */
+-export type Order = { page: string; all: boolean; lean: boolean; shares: MessagePort[] } | { page: string; k: number; of: number; port: MessagePort };
++export type Order = { page: string; all: boolean; lean: boolean; bakedFacades?: boolean; shares: MessagePort[] } | { page: string; k: number; of: number; port: MessagePort };
+ const scope = self as unknown as { onmessage: (e: MessageEvent<Order>) => void; postMessage(m: unknown, t?: Transferable[]): void };
+-if (typeof document === 'undefined') scope.onmessage = async ({ data: o }) => { const tell: Tell = (m, t) => scope.postMessage(m, t); pageIs(o.page); try { await ('port' in o ? share(o.k, o.of, o.port, tell) : build(o.all, tell, o.lean, o.shares)); } catch (err) { scope.postMessage({ error: String((err as Error)?.stack ?? err) }); } };
++if (typeof document === 'undefined') scope.onmessage = async ({ data: o }) => { const tell: Tell = (m, t) => scope.postMessage(m, t); pageIs(o.page); try { await ('port' in o ? share(o.k, o.of, o.port, tell) : build(o.all, tell, o.lean, o.shares, o.bakedFacades)); } catch (err) { scope.postMessage({ error: String((err as Error)?.stack ?? err) }); } };
+diff --git a/src/world/aero-facade-stream.ts b/src/world/aero-facade-stream.ts
+new file mode 100644
+index 0000000..f503b53
+--- /dev/null
++++ b/src/world/aero-facade-stream.ts
+@@ -0,0 +1,67 @@
++// Copied into the pinned Toronto engine by build-toronto-site.mjs.
++import type { CityMesh } from './city.ts';
++
++type Focus = { x: number; z: number; y?: number };
++type Tile<T> = { min: CityMesh['min']; max: CityMesh['max']; bytes?: Blob; path?: string; size?: number; split: number; live?: T; distance: number };
++export type FacadeFile = Required<Pick<Tile<object>, 'min' | 'max' | 'path' | 'size' | 'split'>>;
++
++/** Retain exact CPU-side geometry in session blobs; keep only nearby facade buffers on the GPU. */
++export class FacadeStream<T extends object> {
++  private tiles: Tile<T>[] = [];
++  private queue: Tile<T>[] = [];
++  private x = Infinity; private z = Infinity; private radius = 0;
++  private busy = false;
++  private stopped = false;
++
++  constructor(private baseRadius: number, private upload: (c: CityMesh) => T, private remove: (m: T) => void) {}
++
++  remember(c: CityMesh): void {
++    this.tiles.push({ min: c.min, max: c.max, split: c.positions.byteLength,
++      bytes: new Blob([c.positions as BlobPart, c.indices as BlobPart]), distance: Infinity });
++  }
++
++  file(c: FacadeFile): void { this.tiles.push({ ...c, distance: Infinity }); }
++
++  private scan(cam: Focus): void {
++    const radius = this.baseRadius + Math.min(1200, Math.max(0, cam.y ?? 0) * 1.5);
++    if (Math.hypot(cam.x - this.x, cam.z - this.z) < 64 && Math.abs(radius - this.radius) < 64) return;
++    this.x = cam.x; this.z = cam.z; this.radius = radius;
++    for (const tile of this.tiles) {
++      const dx = Math.max(tile.min[0] - cam.x, 0, cam.x - tile.max[0]);
++      const dz = Math.max(tile.min[2] - cam.z, 0, cam.z - tile.max[2]);
++      tile.distance = Math.hypot(dx, dz);
++      if (tile.live && tile.distance > radius + 320) { this.remove(tile.live); tile.live = undefined; }
++    }
++    this.queue = this.tiles.filter(t => !t.live && t.distance <= radius).sort((a, b) => a.distance - b.distance);
++  }
++
++  private async take(tile: Tile<T>): Promise<void> {
++    let data: ArrayBuffer;
++    if (tile.bytes) data = await tile.bytes.arrayBuffer();
++    else {
++      const response = await fetch(tile.path!, { cache: 'force-cache' });
++      if (!response.ok) throw Error(`Toronto tile failed: HTTP ${response.status}`);
++      data = await response.arrayBuffer();
++      if (data.byteLength !== tile.size) throw Error('Toronto tile was incomplete');
++    }
++    if (this.stopped || tile.live || tile.distance > this.radius) return;
++    tile.live = this.upload({ min: tile.min, max: tile.max, far: false,
++      positions: new Float32Array(data, 0, tile.split / 4), indices: new Uint32Array(data, tile.split) });
++  }
++
++  async spawn(at: Focus): Promise<void> {
++    this.scan(at);
++    while (this.queue.length) await Promise.all(this.queue.splice(0, 4).map(t => this.take(t)));
++  }
++
++  update(cam: Focus): void {
++    if (this.stopped) return;
++    this.scan(cam);
++    if (this.busy || !this.queue.length) return;
++    this.busy = true;
++    void Promise.all(this.queue.splice(0, 2).map(t => this.take(t)))
++      .catch(error => { this.stopped = true; throw error; }).finally(() => { this.busy = false; });
++  }
++
++  stop(): void { this.stopped = true; this.queue = []; this.tiles = []; }
++}
+diff --git a/src/world/city-render.ts b/src/world/city-render.ts
+index 5a0ea69..2dd85ad 100644
+--- a/src/world/city-render.ts
++++ b/src/world/city-render.ts
+@@ -1,5 +1,9 @@
+ /** Draws the procedural-facade buildings: one mesh per spatial chunk, one material for the city and one for the horizon. */
+ import * as pc from 'playcanvas';
++import { at } from '../shared/at.ts';
++import { FacadeStream, type FacadeFile } from './aero-facade-stream.ts';
++import { CITY_ONLY, LEAN } from '../shared/device.ts';
++import { whereabouts } from '../render/late.ts';
+ import type { CityData } from './city.ts';
+ import type { Renderer, WorldBuffers } from '../render/renderer.ts';
+ import { rawMesh, wgslMaterial } from '../render/material.ts';
+@@ -7,18 +11,35 @@ import { each } from '../shared/breathe.ts';
+ import citySrc from '../render/wgsl/city_mat.wgsl' with { type: 'text' };
+
+ /** `city.chunks` are cut to the land already (workers/site.ts). `front` = what only the walls themselves show: stickers on shop windows, and the rooms nearby in depth. */
+-export async function addCity(device: pc.GraphicsDevice, r: Renderer, city: Pick<CityData, 'chunks'>, w: WorldBuffers, front: { stickers: pc.StorageBuffer; signs: pc.Texture; near: Record<string, pc.Texture> }): Promise<{ list: pc.MeshInstance[]; /** the walls of the city, without the horizon */ walls: pc.ShaderMaterial }> {
++export async function addCity(device: pc.GraphicsDevice, r: Renderer, city: Pick<CityData, 'chunks'>, w: WorldBuffers, front: { stickers: pc.StorageBuffer; signs: pc.Texture; near: Record<string, pc.Texture> }): Promise<{ update?: (cam: {x:number;y:number;z:number}) => void; list: pc.MeshInstance[]; /** the walls of the city, without the horizon */ walls: pc.ShaderMaterial }> {
+   const bind = { frame: r.frame.buffer, bldgs: w.bldgs, walls: w.walls, shops: w.shops, pbrA: w.pbrA, pbrB: w.pbrB, interiors: w.interiors } as Record<string, any>;
+   const facade = (far: boolean): pc.ShaderMaterial => {
+     const mat = wgslMaterial(far ? 'CityHorizon' : 'CityFacade', citySrc, { attributes: { aPos: pc.SEMANTIC_POSITION }, cull: pc.CULLFACE_NONE, defines: { FAR: far, FRONTS: !far, ROOMS: !far && !!front.near.roomA } }); // parapets show their backs
+     for (const k in bind) mat.setParameter(k, bind[k]); if (far) mat.setParameter('skyMap', r.sky.map as any); else { mat.setParameter('stickers', front.stickers as any); mat.setParameter('signsTex', front.signs as any); for (const k in front.near) mat.setParameter(k, front.near[k] as any); } return mat;
+   };
+   const near = facade(false), horizon = facade(true); // only the blocks on the horizon fade with distance, the city pays nothing for it
+-  const list: pc.MeshInstance[] = []; await each(city.chunks, (c) => {
++  const list: pc.MeshInstance[] = []; const draw = (c: CityData['chunks'][number]) => {
+     const mesh = rawMesh(device, c.positions, [{ semantic: pc.SEMANTIC_POSITION, components: 4 }], c.positions.length / 4, c.indices, c.min, c.max);
+     const mi = new pc.MeshInstance(mesh, c.far ? horizon : near, new pc.GraphNode());
+-    mi.cull = true; list.push(mi);
++    mi.cull = true; return mi;
++  };
++  const stream = CITY_ONLY ? new FacadeStream(LEAN ? 950 : 1900,
++    c => { const mi = draw(c); r.gLayer.addMeshInstances([mi], true); return mi; },
++    mi => { r.gLayer.removeMeshInstances([mi], true); mi.destroy(); }) : undefined;
++  if (stream) device.once('destroy', () => stream.stop());
++  await each(city.chunks, c => {
++    if (stream && !c.far) stream.remember(c); else list.push(draw(c));
+   });
+   r.gLayer.addMeshInstances(list, true);
+-  return { list, walls: near };
++  if (stream) {
++    // A main-thread worker fallback can supply local chunks; never render both sources.
++    if (!city.chunks.some(c => !c.far)) {
++      const response = await fetch(at('/facades/' + (LEAN ? 'phone' : 'desktop') + '/index.json'));
++      if (!response.ok) throw Error('Toronto facade index could not load');
++      const files: FacadeFile[] = await response.json();
++      for (const f of files) stream.file({ ...f, path: at(f.path) });
++    }
++    await stream.spawn(whereabouts());
++  }
++  return { list, walls: near, update: stream && (cam => stream.update(cam)) };
+ }
+diff --git a/src/world/city.ts b/src/world/city.ts
+index 4b92b84..035bead 100644
+--- a/src/world/city.ts
++++ b/src/world/city.ts
+@@ -107,7 +107,7 @@ export function sameCity(file: BuildingsFile, { kept, eaves, shops }: CityRoll,
+   return { buildings, shops: Array.from(shops, (i) => ({ s: file.shops[i]!, i, b: src[file.shops[i]!.b]! })) };
+ }
+
+-export function buildCity(file: BuildingsFile, prims: PrimList, opts: { skip?: (b: BuildingRec, i: number) => boolean; extra?: BuildingRec[]; /** drawn, but too far away for rays, shadows and collisions */ far?: BuildingRec[]; /** start from this height field (ground, decks) */ height?: Float32Array } = {}): CityData {
++export function buildCity(file: BuildingsFile, prims: PrimList, opts: { skip?: (b: BuildingRec, i: number) => boolean; extra?: BuildingRec[]; /** drawn, but too far away for rays, shadows and collisions */ far?: BuildingRec[]; bakedFacades?: boolean; /** start from this height field (ground, decks) */ height?: Float32Array } = {}): CityData {
+   const src = file.buildings, list: BuildingRec[] = [], kept: number[] = [], remap = new Int32Array(src.length).fill(-1);
+   src.forEach((b, i) => { if (!opts.skip?.(b, i)) { remap[i] = list.length; list.push(b); kept.push(i); } });
+   if (opts.extra) list.push(...opts.extra); const near = list.length; if (opts.far) list.push(...opts.far);
+@@ -131,6 +131,8 @@ export function buildCity(file: BuildingsFile, prims: PrimList, opts: { skip?: (
+
+   const CH = 320, { w: nx, h: nz } = worldGrid(CH, 200);
+   const chunkOf = (x: number, z: number) => Math.max(0, Math.min(nx - 1, Math.floor((x - WORLD.minX + 200) / CH))) + nx * Math.max(0, Math.min(nz - 1, Math.floor((z - WORLD.minZ + 200) / CH)));
++  const sink: number[] = []; sink.push = () => 0;
++  const omitted = { p: sink, i: sink };
+   const parts = new Map<number, { p: number[]; i: number[] }>(), real = prims, none = new PrimList();
+   let wid = 0; const lobbies: Lobby[] = [], plans: [word: number, first: number, n: number][] = [];
+   // which parts have a roof right beneath a point? Bridges and storeys that stick out over the pavement have none.
+@@ -153,7 +155,10 @@ export function buildCity(file: BuildingsFile, prims: PrimList, opts: { skip?: (
+     bf[o + 4] = b.y0; bf[o + 5] = b.y1; bf[o + 6] = b.floorH; bf[o + 7] = b.groundH; bf[o + 8] = b.bayW;
+     bu.set(packSkin(b, b.tier < 2 && b.y1 > crest(b) - 2), o + 9);
+     prims = bi < near ? real : none; const key = bi < near ? chunkOf(cx, cz) : -1 - (Math.floor(cx / 900) + 50) - 200 * (Math.floor(cz / 900) + 50); let part = parts.get(key);
+-    if (!part) parts.set(key, (part = { p: [], i: [] }));
++    if (!part) {
++      if (key >= 0 && opts.bakedFacades) part = omitted;
++      else parts.set(key, (part = { p: [], i: [] }));
++    }
+     const P = part.p, I = part.i;
+     const tri3 = (a: readonly number[], c: readonly number[], d: readonly number[], kind: number, id: number): void => { const ux = c[0]! - a[0]!, uy = c[1]! - a[1]!, uz = c[2]! - a[2]!, vx = d[0]! - a[0]!, vy = d[1]! - a[1]!, vz = d[2]! - a[2]!; if (Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx) > 0.02) prims.push(a[0]!, a[1]!, a[2]!, ux, uy, uz, vx, vy, vz, primFlags(false, kind), id); };
+     /** A wall whose top is not straight above its foot. The longer one of its two ends gives its line on the plan, so that no part of it lies beyond the first or last bay. */

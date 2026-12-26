@@ -40,9 +40,16 @@ for (const [k, v] of Object.entries(manifest)) {
   checked++;
 }
 assert.ok(checked > 900, `expected 900+ manifest assets, checked ${checked}`);
-for (const dir of ['cut', 'bundle', 'data', 'packed', 'small', 'textures', 'workers']) {
+for (const dir of ['cut', 'bundle', 'data', 'facades', 'packed', 'small', 'textures', 'workers']) {
   assert.ok(fs.existsSync(path.join(f, dir)), `Toronto build directory f/${dir} missing`);
 }
+// Baked facade tiles let city-only startup download only the spawn circle.
+for (const tier of ['desktop', 'phone']) {
+  const tiles = Object.keys(manifest).filter(k => new RegExp(`^facades/${tier}/\\d+\\.bin$`).test(k));
+  assert.equal(tiles.length, 143, `expected 143 baked ${tier} facade tiles, got ${tiles.length}`);
+  assert.ok(manifest[`facades/${tier}/index.json`], `missing ${tier} facade index`);
+}
+assert.match(mainSrc, /facades\//, 'built Toronto bundle must reference the facade tiles');
 
 // The licence files ship with the build, and the required credit is visible in the game.
 for (const rel of ['LICENSE.txt', 'CREDITS.md']) {
@@ -65,6 +72,11 @@ assert.match(patch, /__extCam/, 'camera patch file must contain the __extCam hoo
 const buildScript = fs.readFileSync(path.join(root, 'scripts', 'build-toronto-site.mjs'), 'utf8');
 assert.match(buildScript, /__extCam/, 'build script must apply the camera hook');
 assert.match(buildScript, /run\(\['run', 'build'\]/, 'build script must rebuild the upstream site with Bun');
+for (const rel of ['scripts/bake-toronto-facades.mjs', 'scripts/toronto-bake-entry.txt', 'scripts/toronto-facade-stream.ts']) {
+  assert.ok(fs.existsSync(path.join(root, rel)), `missing ${rel}`);
+}
+assert.match(buildScript, /bake-toronto-facades\.mjs/, 'build script must bake facade tiles');
+assert.match(patch, /FacadeStream/, 'Toronto patch must include facade streaming');
 
 // Snapshot + old local replica removed.
 const snap = path.join(root, 'public', 'cities', 'toronto.jpg');
