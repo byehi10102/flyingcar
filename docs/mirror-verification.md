@@ -5,8 +5,8 @@ physics and minimap stay in this repo):
 
 | City | Engine embedded | Location | Size |
 | --- | --- | --- | --- |
-| Manhattan | BikeNYC (bikenyc.netlify.app) | `public/bikenyc/` + `public/models/…` | 97 MB |
-| San Francisco | RideAroundSF (ridearoundsf.com) | `public/sf/` | 124 MB |
+| Manhattan | BikeNYC (bikenyc.netlify.app) | `public/bikenyc/` + `public/models/…` | 105 MB |
+| San Francisco | RideAroundSF (ridearoundsf.com) | `public/sf/` | 130 MB |
 | Toronto | toronto-simulator built from GitHub | `public/toronto/` | 302 MB |
 
 Each iframe is same-origin, drawn beneath a transparent Three.js canvas (`App.tsx`), and receives
@@ -18,9 +18,15 @@ Nothing is downloaded from the original sites at runtime.
 - `public/bikenyc/index.html` is the site page with a BikeNYC camera hook (`__extCam`) and exposes
   `__siteCtx` / `__fw`. `SITE_FRAME_PATH` disables the non-city systems through its own URL
   switch: `no=cars,traffic,crowd,people,bike,ride,tricks,rider.body,rider.motion,sound,credits,ui,film,eggs,clutter,rooms,boats,tram,wires`.
-- File manifest: `__fwFiles` in `index.html` lists 802 entries. 557 exist locally. The 245 that
-  do not are exactly the parts of the disabled systems: `audio/*` (176), phone-tier `phone/*`
-  (68) and `people/colour.avif` (1). Nothing an enabled desktop feature asks for is missing.
+- File manifest: `__fwFiles` in `index.html` lists 802 entries. 626 exist locally; the only 176
+  absent are `audio/*` (5 crate files of the disabled sound system). Nothing an enabled feature
+  asks for is missing on desktop or phone.
+- **Phone tier (iPhone/iPad)**: BikeNYC auto-selects its `phone` quality tier on phones (and on
+  coarse-pointer tablets), which loads a different, lighter texture set from `phone/*`. Those 45
+  files (11 crates + direct files, 8.4 MB) plus `people/colour.avif` are mirrored from the live
+  site, so the phone tier no longer fails on missing files (it used to log missing-file errors and
+  drop trees, signs and street furniture). iPhone-UA emulation (393×852, DPR 3): tier `phone`,
+  loaded in 36 s, **0 errors / 0 missing / 0 failed**, trees, leaves, signs and furniture render.
 - In-game check (headless Chrome, 1366×768, Intel Arc 130V): loaded in 18.5 s, **zero missing
   requests** (only the site's `favicon.ico`), HUD `WEST VILLAGE — PERRY STREET`, ~47 FPS.
 - Quality hook: `__siteCtx.quality.ratio` + `resize` → renderer pixel ratio (verified: 1.5 auto →
@@ -37,11 +43,20 @@ Nothing is downloaded from the original sites at runtime.
   - all 57 hashed chunks/fonts referenced by `index-CO8NRnMx.js` exist;
   - `world/index.json` lists **2,254 tiles** and `world/tiles/` contains exactly those 2,254
     files (80.2 MB; `world/graph.bin` 600 KB and `world/far.bin` 1.39 MB also present);
+  - the 67 `*.s.webp` small texture variants (6.2 MB) the site requests only in its low/slim
+    phone mode are present (they were missing until 2026-12-26 and broke the phone low tier);
   - the only binary edits are the mirror wrapper (`public/sf/index.html`) and one patched tile
     (`world/tiles/10_-9.bin`, the Stockton St/2688,-2253 smoothing from the earlier fix).
+- **Phones/tablets**: `SF_FRAME_PATH` no longer pins `q=high`; the site's own governor picks `low`
+  + its memory-slim mode on phones (and its measured tier on desktop), and our Quality bar still
+  overrides it live. The wrapper keeps a lighter streaming band on handhelds (near 140 m / mid
+  600 m configured, capped to 330 m by no-wide mode) instead of the desktop 420/1380 m band, and the loader's settle radius
+  follows the band, so the spawn area is ready quickly and memory stays in check. iPhone-UA
+  emulation (393×852, DPR 3): loaded in 53 s, 0 errors / 0 missing / 0 failed, 37 FPS headless.
 - REA inspection (Chrome DevTools Protocol, `inspect_web_page` on `http://localhost:5173/?city=sf`,
   evidence `ev_9d9a6191f85962b34348341c8405bbbed1a9528349541ab182b3b1d2178451c3`): the page loads 86
-  scripts; the inner frame is `/sf/index.html?skip=…&at=2590.68,-2457.59,81&q=high` and all
+  scripts; the inner frame is `/sf/index.html?skip=…&at=2590.68,-2457.59,81` (the inspection
+  snapshot had `&q=high`, since removed) and all
   SF scripts come from `http://localhost:5173/sf/r/d00dbeec96/assets/…` (e.g.
   `clear-BucWk8hK.js`, …). `analyze_web_bundle` was attempted on the same target but the REA
   process ran out of memory on Three.js + the SF bundle; the passive inspection evidence above
@@ -100,11 +115,12 @@ coarse can put the car on the hill above the bore until the tile refines.
 
 - Built from upstream commit `f0db0261365f6f22b5fa933a2c11a40fd5dde26f` (latest master on
   2026-12-25; adds the smaller worker-built landmarks, level shop signs / Exhibition Place
-  streets, faster load and versioned-file waiting) with two small hooks (`src/app/player.ts`
-  camera `__extCam`, `src/main.ts` `__torBoot = sim` for loading progress;
+  streets, faster load and versioned-file waiting) with integration patches (`src/app/player.ts`
+  camera `__extCam`, `src/main.ts` `__torBoot = sim` for loading progress, synchronized
+  streaming orientation in `simulation.ts`, and desktop detail floors in `quality.ts`;
   `scripts/toronto-simulator-extcam.patch`); see `docs/toronto-simulator-reference.md`.
   1,749 files, 301.5 MB; the build is lazy-loaded the same way as on toronto.formandelement.com
-  (hashed `f/…` files; main bundle `f/main.3412b5aa.js`, 5.64 MB).
+  (hashed `f/…` files; current main bundle `f/main.f4b939c6.js`, 5.64 MB).
 - Visual parity with the website: the rebuilt local site and live
   `https://toronto.formandelement.com/?ui=0&place=cityhall&weather=clear&season=summer&hour=15&clock=0`
   were captured side by side (`tor-cmp-local.png` / `tor-cmp-live.png`, 1280×720, headless
@@ -122,10 +138,26 @@ coarse can put the car on the hill above the bore until the tile refines.
   a cold load through the Vite dev server took 146 s (the dev server stalled some parallel
   requests and the engine itself retried them; no file was missing), which the old 120 s limit
   cut off before the hook existed. Warm loads are ~35–60 s.
+- Phones/tablets: `TOR_FRAME_PATH` leaves `device` to the engine's own detection, so phones and
+  tablets run its `LEAN` pocket mode (lower quality-rung cap, memory cut-off guard, smaller crowd
+  budgets) while computers keep the desktop profile. iPhone-UA emulation (393×852, DPR 3): loaded
+  in LEAN mode, 0 errors / 0 missing / 0 failed.
 - Quality hook: `sim.setQuality('auto' | 'performance' | 'balanced' | 'ultra')` (the site's own
-  presets; verified live switching, render size 520×290 at the performance rung →
-  848×476 at ultra).
-- WebGPU required by the upstream engine; non-WebGPU browsers get a clear loading-screen error.
+  presets). `applySiteQuality` only calls it when the requested setting differs, avoiding needless
+  calibration/reconstruction resets. That alone did not fix the measured desktop fall to rung 0
+  (520×290 at 1366×768, `lod: 1.8`). The source patch now gives desktop Auto a rung-6 minimum
+  (`lod <= 1`, scale >= 0.7) and holds Balanced at 6, accepting lower frame rates under load.
+  Performance/Ultra and all handheld presets retain upstream limits. The patch also synchronizes
+  player coordinates and streaming yaw/pitch with the external chase camera in the same frame.
+- Desktop verification after the detail patch: 1366×768 headful Chrome, Auto held rung 6,
+  `lod: 1`, internal render 960×538 for 20 seconds at rest and after driving approximately 360 m
+  east along Queen Street. No runtime errors or missing responses. City frame rate ranged 24–46
+  in this run; the separate car HUD reports its own frame rate. Screenshots show detailed
+  façades, signs, trees and road surfaces. The moving capture includes smoke from car damage.
+- Mobile loading evidence above uses Chrome with an iPhone UA and viewport, not a physical
+  iPhone; it does not establish Safari/iOS compatibility by itself.
+- WebGPU required by the upstream engine; non-WebGPU browsers (or iOS before 26) get a clear
+  loading-screen error with a way back to the picker.
 
 ## Making the mirrors lighter
 

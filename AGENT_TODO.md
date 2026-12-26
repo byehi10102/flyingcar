@@ -13,6 +13,10 @@
 - [x] `docs/toronto-simulator-reference.md`: NPCs, pedestrians, cars/streetcars, weather, time of day, seasons, audio, quality, known limits; attribution "Based on Toronto by Houssam Haidar" added to picker/README; `vercel.json` immutable caching
 - [x] `tsc --noEmit` + `vite build` pass; in-game screenshots: Toronto, San Francisco, Manhattan, loading screen, picker
 - [x] SF every-street audit + fixes (`src/world/SanFranciscoCity.ts`, `docs/mirror-verification.md`): 277 blocks / 22,836 edges / 554,859 samples — collisions 588 → 10 (4 non-drivable busway tunnel interiors, 5 toll-plaza guard nudges ≤0.41 m, 1 6-cm wall nudge), bridge-height mismatches 9 → 1; tunnel decks + bore shells for Stockton/Broadway/Geary/Presidio/MacArthur/San Jose Ave; guard rail / corridor ownership / parked-car & seam colliders / low parallel deck ground ownership fixed; all four tunnels driven full throttle, hull 100 on TUNNEL ground
+- [x] Handheld asset/loading fixes: mirrored 45 BikeNYC phone files plus people colour and all 67 SF small WebP textures; native handheld profiles, SF 140 m settle radius (330 m effective outer radius), 300 s load budgets, scrollable city picker. Chrome iPhone emulation loaded all three cities without recorded errors. Physical Safari/iPhone remains unverified.
+- [x] Toronto desktop detail priority (user requested): Auto rungs 6–10, Balanced rung 6; preserve upstream handheld memory caps and Performance/Ultra presets. Clamp saved quality and transitions; skip redundant quality resets. Synchronize external camera/player and streaming orientation. Built main f/main.f4b939c6.js; original city assets retained.
+- [x] Toronto visual check: Auto stayed at 960×538 and lod 1 (previously 520×290/lod 1.8) at rest and after ~360 m driving, 24–46 city FPS, no runtime errors or missing responses. Detail/reset/phone-cap tests added. SF timeout now reports failure instead of entering an unfinished city.
+- [ ] Physical iPhone Safari verification: need device/iOS version and exact error if problems persist.
 
 ### Follow-ups
 - [ ] Re-mirror SF from the current live build when network access allows (compare `world/index.json`)

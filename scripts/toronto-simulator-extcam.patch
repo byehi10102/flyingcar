@@ -1,5 +1,5 @@
 diff --git a/src/app/player.ts b/src/app/player.ts
-index 90e9402..e61a9e1 100644
+index 90e9402..e93bac8 100644
 --- a/src/app/player.ts
 +++ b/src/app/player.ts
 @@ -174,7 +174,12 @@ export class Player {
@@ -10,12 +10,49 @@ index 90e9402..e61a9e1 100644
 +    if (this.mode === 'fly') {
 +      // AERO-V12 patch: the game's chase camera can drive the free camera (fly mode) from outside.
 +      const ext = (globalThis as unknown as { __extCam?: { x: number; y: number; z: number; yaw: number; pitch: number } }).__extCam;
-+      if (ext) { cam.setPosition(ext.x, ext.y, ext.z); cam.setEulerAngles((ext.pitch * 180) / Math.PI, (ext.yaw * 180) / Math.PI, 0); return; }
++      if (ext) { this.x = ext.x; this.y = ext.y; this.z = ext.z; this.yaw = ext.yaw; this.pitch = ext.pitch; cam.setPosition(ext.x, ext.y, ext.z); cam.setEulerAngles((ext.pitch * 180) / Math.PI, (ext.yaw * 180) / Math.PI, 0); return; }
 +      cam.setPosition(this.x, this.y, this.z); cam.setEulerAngles((this.pitch * 180) / Math.PI, (this.yaw * 180) / Math.PI, 0); return;
 +    }
      const amp = this.running ? 0.034 : 0.017, up = Math.abs(Math.sin(this.bob)) * amp * this.lean, side = Math.sin(this.bob) * amp * 0.55 * this.lean, c = Math.cos(this.yaw), s = Math.sin(this.yaw);
      cam.setPosition(this.x + c * side, this.feet + this.eye + up - this.dip + this.shiver(0), this.z - s * side);
      cam.setEulerAngles((this.pitch * 180) / Math.PI, (this.yaw * 180) / Math.PI, -Math.sin(this.bob) * 0.18 * this.lean + this.shiver(1) * 9);
+diff --git a/src/app/quality.ts b/src/app/quality.ts
+index d29d22a..b949baf 100644
+--- a/src/app/quality.ts
++++ b/src/app/quality.ts
+@@ -29,7 +29,7 @@ const NATIVE = 4, SCREEN = 8.4e6;
+ interface Preset { min: number; max: number; start: number; /** Follow a fast screen all the way instead of settling for a steady 60. */ race?: boolean }
+ /** Phones and tablets stay on the lower rungs: above, the pictures the renderer works in would need more memory than such a device gives a page. */
+ const SMALL: Record<QualityId, Preset> = { auto: { min: 0, max: 3, start: 0 }, performance: { min: 0, max: 1, start: 0 }, balanced: { min: 0, max: 3, start: 1 }, ultra: { min: 0, max: 4, start: 3 } };
+-const PRESETS: Record<QualityId, Preset> = LEAN ? SMALL : { auto: { min: 0, max: 10, start: 7 }, performance: { min: 0, max: 5, start: 4, race: true }, balanced: { min: 0, max: 6, start: 6 }, ultra: { min: 5, max: 10, start: 9 } };
++const PRESETS: Record<QualityId, Preset> = LEAN ? SMALL : { auto: { min: 6, max: 10, start: 7 }, performance: { min: 0, max: 5, start: 4, race: true }, balanced: { min: 6, max: 6, start: 6 }, ultra: { min: 5, max: 10, start: 9 } };
+ /** Below 60 frames a second everything gives way; to follow a faster screen the picture only gets a little softer. */
+ const FLOOR = 1000 / 60;
+ /** Seconds between two tries of the full rate: after a failure this long, then twice as long each time, so that nobody sees the picture go to and fro. */
+@@ -81,8 +81,8 @@ export class Quality {
+   /** Refresh rate of the screen as measured. */ get hertz(): number { return 1000 / this.period; }
+
+   /** Where to begin: a rung from the last visit, or a guess. */
+-  begin(rung: number): void { this.first = Math.min(LADDER.length - 1, Math.max(0, Math.round(rung))); if (this.id === 'auto') { this.step = this.first; this.settle(0.35); } }
+-  set(id: QualityId): void { this.id = id; this.step = id === 'auto' ? this.first : PRESETS[id].start; this.until.fill(0); this.wait.fill(8); this.full = this.easy = this.spared = false; this.ask = this.even = 0; this.fullAt = this.clock + 4; this.fullWait = REST; this.stuck = 0; this.easyWait = 60; this.settle(1); if (PRESETS[id].race) this.divisor = 1; }
++  begin(rung: number): void { this.first = Math.min(this.preset.max, Math.max(this.preset.min, Math.round(rung))); if (this.id === 'auto') { this.step = this.first; this.settle(0.35); } }
++  set(id: QualityId): void { this.id = id; this.step = Math.min(PRESETS[id].max, Math.max(PRESETS[id].min, id === 'auto' ? this.first : PRESETS[id].start)); this.until.fill(0); this.wait.fill(8); this.full = this.easy = this.spared = false; this.ask = this.even = 0; this.fullAt = this.clock + 4; this.fullWait = REST; this.stuck = 0; this.easyWait = 60; this.settle(1); if (PRESETS[id].race) this.divisor = 1; }
+   private settle(s: number): void { this.hold = s; this.late = this.slip = 0; this.calm = 0; this.ema = 0; this.m = 0; this.mean = 0; }
+
+   /** What a rung costs in this window, in arbitrary units: a fixed part for all the triangles, the light per inner pixel, the rebuilding per output pixel. */
+diff --git a/src/app/simulation.ts b/src/app/simulation.ts
+index 597e3a2..e433a05 100644
+--- a/src/app/simulation.ts
++++ b/src/app/simulation.ts
+@@ -93,7 +93,7 @@ export class Simulation implements SimApi {
+     const t0 = performance.now(), now = this.engine.stamp() || t0, interval = this.last ? now - this.last : 16.7; this.last = now; const s = this.state, w = this.world, p = this.player, cam = this.engine.camera, dt = Math.min(raw, 0.1), live = s.photo ? 0 : dt;
+     if (live) this.director.update(live);
+     p.frozen = s.photo; this.hands(p); p.update(dt); const D = this.drive; if (live) D.update(live, this.director.env); /* (in photo mode everything stands still) */ let yaw = p.yaw, pitch = p.pitch;
+-    if (p.mode === 'tour') { if (this.tour.update(live)) w.renderer.cut(0.7); this.tour.apply(cam); yaw = this.tour.yaw; pitch = this.tour.pitch; } else p.apply(cam); D.apply(cam, dt);
++    if (p.mode === 'tour') { if (this.tour.update(live)) w.renderer.cut(0.7); this.tour.apply(cam); yaw = this.tour.yaw; pitch = this.tour.pitch; } else { p.apply(cam); yaw = p.yaw; pitch = p.pitch; } D.apply(cam, dt);
+     const c = cam.getPosition(), env = this.director.env, prof = this.engine.device.gpuProfiler as unknown as { _frameTime?: number };
+     if (!this.fixedScale) { this.quality.window = this.windowPixels(); if (this.quality.update(prof._frameTime ?? 0, interval, dt, this.cpu)) { this.engine.setDivisor(this.quality.divisor); this.engine.setPixels(this.quality.canvas); } w.renderer.scale = this.quality.scale; w.renderer.base = this.quality.pixels; w.renderer.output = this.quality.output;
+       if (this.quality.id === 'auto' && this.quality.proven >= 0 && this.quality.proven !== this.proven) { this.proven = this.quality.proven; this.save('to.level', `${this.proven}@${Math.round(this.quality.window)}`); }
 diff --git a/src/main.ts b/src/main.ts
 index 922af62..a3357ca 100644
 --- a/src/main.ts

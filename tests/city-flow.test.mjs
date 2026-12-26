@@ -20,9 +20,32 @@ const loading = read('src/components/LoadingCar3D.tsx');
 assert.match(loading, /Choose another city/, 'error state must let the user leave the loading screen');
 
 const toronto = read('src/world/TorontoCity.ts');
-assert.match(toronto, /toronto\/index\.html\?ui=0&device=computer&mode=fly/, 'Toronto must load the toronto-simulator build');
+assert.match(toronto, /toronto\/index\.html\?ui=0&mode=fly/, 'Toronto must load the toronto-simulator build');
+assert.doesNotMatch(toronto, /device=computer/, 'Toronto must let the engine detect phones (LEAN mode) instead of forcing desktop');
 assert.match(toronto, /__sim/, 'Toronto loader must read the engine state (__sim)');
 assert.match(toronto, /collider\.move\(/, 'Toronto physics must query the engine collider');
+
+// iPhone/iPad: BikeNYC switches to its `phone` tier, which needs the phone/* assets mirrored.
+const bikeHtml = read('public/bikenyc/index.html');
+const manStart = bikeHtml.indexOf('{', bikeHtml.indexOf('globalThis.__fwFiles'));
+let depth = 0, end = manStart, inStr = null, esc = false;
+for (; end < bikeHtml.length; end++) {
+  const c = bikeHtml[end];
+  if (inStr) { if (esc) esc = false; else if (c === '\\') esc = true; else if (c === inStr) inStr = null; continue; }
+  if (c === '"' || c === "'") { inStr = c; continue; }
+  if (c === '{') depth++;
+  else if (c === '}' && --depth === 0) { end++; break; }
+}
+const bikeFiles = JSON.parse(bikeHtml.slice(manStart, end));
+const missingPhone = Object.keys(bikeFiles).filter(
+  (k) => k.startsWith('phone/') && !fs.existsSync(path.join(root, 'public/bikenyc', String(bikeFiles[k][0]).replace(/^\.\//, '')))
+);
+assert.equal(missingPhone.length, 0, `BikeNYC phone-tier assets missing (${missingPhone.length}) — iPhones/iPads need them`);
+
+// San Francisco must not force high quality on phones/tablets; the site picks low + slim there.
+const sfSrc = read('src/world/SanFranciscoCity.ts');
+assert.doesNotMatch(sfSrc, /&q=high/, 'SF must let the site choose low quality on phones');
+assert.match(sfSrc, /isHandheldDevice\(\)/, 'SF must keep its lighter streaming band on phones');
 
 // Quality settings bar: Auto by default, live hooks for every city engine.
 const quality = read('src/quality.ts');
@@ -30,6 +53,7 @@ assert.match(quality, /'auto' \| 'performance' \| 'balanced' \| 'ultra'/, 'quali
 assert.match(quality, /return 'auto'/, 'Auto must be the default quality');
 assert.match(quality, /aero\.quality/, 'quality choice must persist across sessions');
 assert.match(quality, /setQuality\?\.\(q\)/, 'Toronto quality hook missing');
+assert.match(quality, /current !== q/, 'Toronto Auto must not reset an already-auto quality ladder');
 assert.match(quality, /governor/, 'San Francisco quality hook missing');
 assert.match(quality, /__siteCtx\?\.quality/, 'Manhattan quality hook missing');
 assert.match(app, /applySiteQuality\(/, 'App must apply quality changes to the embedded city');

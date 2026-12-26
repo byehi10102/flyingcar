@@ -38,6 +38,19 @@ for (const rel of required) {
   assert.ok(fs.existsSync(file) && fs.statSync(file).size > 50, `missing SF runtime asset: ${rel}`);
 }
 
+// The phone mapping must resolve to real WebP files, not the dev server's HTML fallback.
+const bundle = fs.readFileSync(path.join(base, 'assets/index-CO8NRnMx.js'), 'utf8');
+const smallMap = bundle.match(/M8=new Set\(`([^`]+)`\.split/);
+assert.ok(smallMap, 'SF small-texture manifest missing');
+const smallNames = smallMap[1].split('.').map(name => `${name}.s.webp`);
+assert.equal(smallNames.length, 67, 'SF handheld texture manifest changed');
+for (const name of smallNames) {
+  const bytes = fs.readFileSync(path.join(base, name));
+  assert.equal(bytes.toString('ascii', 0, 4), 'RIFF', `${name} is not an image`);
+  assert.equal(bytes.toString('ascii', 8, 12), 'WEBP', `${name} is not WebP`);
+  assert.equal(bytes.readUInt32LE(4) + 8, bytes.length, `${name} is truncated`);
+}
+
 for (const [name, min] of [['manhattan.jpg', 10000], ['sanfrancisco.jpg', 10000]]) {
   const snap = path.join(root, 'public', 'cities', name);
   assert.ok(fs.existsSync(snap) && fs.statSync(snap).size > min, `missing city snapshot: ${name}`);
@@ -52,7 +65,8 @@ assert.match(src, /buildTunnelOverlay/);
 assert.match(src, /nearBridgeDeck/);
 assert.match(src, /r\.kind !== 'tree'/);
 assert.match(src, /sf\/index\.html\?skip=/);
-assert.match(src, /radius\.near = Math\.max\(this\.world\.radius\.near \?\? 0, 420\)/);
+assert.match(src, /near: 420, mid: 1380, wide: true, settle: 420/, 'desktop SF streaming band missing');
+assert.match(src, /near: 140, mid: 600, wide: false, settle: 140/, 'phone SF streaming band missing');
 assert.match(src, /focusVelX/);
 
 console.log(`sf-city: ${index.tiles.length} tiles and all mirrored SF assets/snapshots present`);

@@ -7,7 +7,7 @@ recreation. The repository is pinned at commit `f0db0261365f6f22b5fa933a2c11a40f
 
 ```
 public/toronto/            production build of the repo (index.html + f/main.<hash>.js + f/…)
-scripts/build-toronto-site.mjs   patches the two hooks, runs `bun run build`, copies dist/
+scripts/build-toronto-site.mjs   patches camera/progress/quality, tests, builds and copies dist/
 scripts/toronto-simulator-extcam.patch   the source hooks we make (documented below)
 scripts/toronto-simulator-pin.txt        upstream commit the build came from
 src/world/TorontoCity.ts   CityWorld provider: physics, minimap, engine host, quality
@@ -19,7 +19,7 @@ src/world/TorontoCity.ts   CityWorld provider: physics, minimap, engine host, qu
 node scripts/build-toronto-site.mjs path/to/toronto-simulator   # needs bun on PATH
 ```
 
-The script applies two tiny hooks to the upstream source:
+The script applies these camera and progress hooks to the upstream source:
 
 - `src/app/player.ts`: in `fly` mode, if `window.__extCam` exists, the PlayCanvas camera uses that
   position/yaw/pitch. Our chase camera writes `__extCam` every frame (`App.tsx → syncSiteCamera`),
@@ -28,7 +28,9 @@ The script applies two tiny hooks to the upstream source:
   while `sim.load()` is still streaming so our loading screen can show `state.loading` /
   `state.loadingLabel` (the site only assigns `window.__sim` after loading completes).
 
-Nothing else in the upstream source is changed.
+The patch also synchronizes player position/yaw/pitch with the external camera, forwards that
+orientation to world streaming in the same frame, and adjusts desktop quality floors.
+The city geometry and texture assets remain upstream originals.
 
 **Licence / credit**: Toronto Simulator License 1.0 (AGPL-3 terms plus a no-violence clause).
 `public/toronto/LICENSE.txt` and `CREDITS.md` ship with the build. The city picker and README
@@ -38,6 +40,9 @@ Read the licence before distributing — it restricts violent uses.
 **Runtime shape (city-only, no iframe HUD)**
 
 - URL: `toronto/index.html?ui=0&mode=fly&x=-15.2&z=-536.98&yaw=-1.575&weather=clear&season=summer&hour=14&clock=0&quality=auto`
+  (`device` is not passed: the engine's own `src/shared/device.ts` detection then treats phones
+  and tablets as `LEAN`, which enables its pocket mode — lower quality-rung cap, memory cut-off
+  guard, smaller crowd budgets — while computers keep the desktop profile).
 - The site exposes `window.__sim` (the `Simulation` object) once loading finishes and
   `window.__torBoot` (the same object) while it loads; the loader reads the live state from
   `__torBoot ?? __sim`. We read:
@@ -54,10 +59,19 @@ Read the licence before distributing — it restricts violent uses.
   trees, lamps, signs, furniture, food trucks) stays.
 - WebGPU is required by the upstream engine (`src/app/engine.ts` requests
   `pc.DEVICETYPE_WEBGPU`). Our loader checks `navigator.gpu` and shows a clear message otherwise
-  (Chrome, Edge, Safari 26+).
+  (Chrome, Edge, Safari 26+; on iPhone/iPad that means iOS 26+ — older iOS has no WebGPU).
 
 **Graphics quality**: Toronto's own `sim.setQuality('auto' | 'performance' | 'balanced' | 'ultra')`
-(`src/app/quality.ts`). Our settings bar maps 1:1 onto it (`src/quality.ts`).
+(`src/app/quality.ts`). Our settings bar maps 1:1 onto it (`src/quality.ts`). Two details matter:
+
+- `sim.setQuality()` resets calibration and temporal reconstruction. The host calls it only when
+  the requested setting changes. This avoids an unnecessary reset; it alone did not fix the blur.
+- The unmodified desktop Auto ladder fell to rung 0 (520×290 at 1366×768, `lod: 1.8`) during
+  testing. Desktop Auto now uses rungs 6–10, preserving `lod <= 1` and at least 0.7 render scale;
+  Balanced holds rung 6. The existing governor can reduce frame cadence under sustained load.
+  Cached low-rung guesses and setting transitions are clamped to preset bounds.
+  Performance (0–5) and Ultra (5–10) retain their upstream presets. Phone/tablet presets remain
+  unchanged because their caps protect graphics memory; they can still use lower-resolution rungs.
 
 ---
 
@@ -198,7 +212,8 @@ is simply `const sim = iframe.contentWindow.__sim`.
 
 ## Known limits of our integration
 
-- WebGPU-only (upstream requirement); older Safari/iOS fall back to the loading error message.
+- WebGPU-only (upstream requirement); older Safari or iOS before 26 has no WebGPU and gets the
+  loading error message with a way back to the city picker.
 - In the site's `mode=fly` the camera is free; our provider only uses `world.collider`,
   building footprints, and `world.streets` for the minimap. Rooftops/terrain heights are fine;
   elevated decks are treated as ground from `collider.ground` (elevated Gardiner works because

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { CityWorld, GroundInfo, MinimapData } from './CityWorld';
 import { PropCollider } from '../manhattan/world/props';
+import { isHandheldDevice } from '../quality';
 
 /**
  * San Francisco city provider backed by the embedded ridearoundsf.com world engine.
@@ -134,10 +135,21 @@ export type SfSiteWindow = Window & {
 };
 
 export const SF_SPAWN = { x: 2590.68, z: -2457.59, yawDeg: 81 };
-/** City-only feature set: the exact SF model minus scooter, HUD, traffic, crowds and audio. */
+/** Tile streaming radius: wide on desktop, the site's lighter low-quality band on phones/tablets. */
+function sfStreamBand(): { near: number; mid: number; wide: boolean; settle: number } {
+  return isHandheldDevice()
+    ? { near: 140, mid: 600, wide: false, settle: 140 }
+    : { near: 420, mid: 1380, wide: true, settle: 420 };
+}
+
+/**
+ * City-only feature set: the exact SF model minus scooter, HUD, traffic, crowds and audio.
+ * `q` is left to the site's own device/hardware governor (low + memory-slim on phones, its
+ * measured tier on desktop; our Quality bar still overrides it live).
+ */
 export const SF_FRAME_PATH =
   'sf/index.html?skip=journey,rider,sound,guide,phone,cars,people,wheels,cab,camps,wear,tags,market,life,trail,yards,fuel,freeway' +
-  `&at=${SF_SPAWN.x},${SF_SPAWN.z},${SF_SPAWN.yawDeg}&q=high`;
+  `&at=${SF_SPAWN.x},${SF_SPAWN.z},${SF_SPAWN.yawDeg}`;
 
 interface RoofBuilding {
   rings: Float32Array[];
@@ -193,12 +205,14 @@ export class SanFranciscoCity implements CityWorld {
     this.refreshTunnelDecks();
     this.buildTunnelOverlay();
     this.waterY = Number(ctx.index?.sea ?? 0.6);
-    // A wider detailed band plus ahead-of-camera prefetch keeps tiles ready at speed.
+    // A wider detailed band plus ahead-of-camera prefetch keeps tiles ready at speed on desktop;
+    // phones/tablets keep the site's lighter streaming band so memory stays in check.
+    const band = sfStreamBand();
     if (this.world.radius) {
-      this.world.radius.near = Math.max(this.world.radius.near ?? 0, 420);
-      this.world.radius.mid = Math.max(this.world.radius.mid ?? 0, 1380);
+      this.world.radius.near = Math.max(this.world.radius.near ?? 0, band.near);
+      this.world.radius.mid = Math.max(this.world.radius.mid ?? 0, band.mid);
     }
-    this.world.wide = true;
+    this.world.wide = band.wide;
 
     // The parks/street cars are off, so their baked parked-car colliders must not push the
     // player car around invisibly. Real building walls, trees and street furniture stay.
@@ -1396,8 +1410,10 @@ export async function loadSanFranciscoCity(
     onProgress(text, f);
   };
   emit('Starting San Francisco city engine', progress);
+  let loaded = false;
 
-  while (!isDisposed() && performance.now() - start < 180000) {
+  // Phones stream the 124 MB tile set more slowly; give them the same 300 s budget as Toronto.
+  while (!isDisposed() && performance.now() - start < 300000) {
     const scoot = siteWin.scoot;
     const ctx = scoot?.ctx;
     const world = ctx?.world;
@@ -1407,18 +1423,19 @@ export async function loadSanFranciscoCity(
     } else if (!world.open) {
       emit('Loading San Francisco city engine', 0.22 + 0.22 * (1 - Math.exp(-elapsed / 9000)));
     } else {
+      const band = sfStreamBand();
       if (world.radius) {
-        world.radius.near = Math.max(world.radius.near ?? 0, 420);
-        world.radius.mid = Math.max(world.radius.mid ?? 0, 1380);
+        world.radius.near = Math.max(world.radius.near ?? 0, band.near);
+        world.radius.mid = Math.max(world.radius.mid ?? 0, band.mid);
       }
-      world.wide = true;
+      world.wide = band.wide;
       world.update?.(SF_SPAWN.x, SF_SPAWN.z, 0);
       const ti = Math.floor(SF_SPAWN.x / 256), tj = Math.floor(SF_SPAWN.z / 256);
       let total = 0, done = 0;
       for (let i = ti - 3; i <= ti + 3; i++) {
         for (let j = tj - 3; j <= tj + 3; j++) {
           const key = `${i}_${j}`;
-          if (!world.have.has(key) || !tileNearTile(SF_SPAWN.x, SF_SPAWN.z, i, j, 420)) continue;
+          if (!world.have.has(key) || !tileNearTile(SF_SPAWN.x, SF_SPAWN.z, i, j, band.settle)) continue;
           total++;
           const slot = world.slots.get(key);
           if (slot && slot.lod !== undefined && slot.lod === slot.want && slot.lod >= 0 && !slot.busy) done++;
@@ -1428,17 +1445,17 @@ export async function loadSanFranciscoCity(
       const creep = 1 - Math.exp(-elapsed / 18000);
       progress = Math.max(progress, 0.44 + 0.44 * frac + 0.06 * creep);
       emit('Building San Francisco streets', Math.min(0.95, progress));
-      const settled = world.settled(SF_SPAWN.x, SF_SPAWN.z, 420);
+      const settled = world.settled(SF_SPAWN.x, SF_SPAWN.z, band.settle);
       const busy = Number(world.busy) || 0;
       const ready = (scoot?.ready === true || elapsed > 8000) && settled && busy === 0;
-      if (ready) break;
+      if (ready) { loaded = true; break; }
     }
     await new Promise<void>((resolve) => setTimeout(resolve, 150));
   }
 
   if (isDisposed()) return null;
   const ctx = siteWin.scoot?.ctx;
-  if (!ctx) return null;
+  if (!loaded || !ctx) throw new Error('San Francisco timed out while loading streets. Please retry or choose another city.');
   const city = new SanFranciscoCity(ctx);
   if (ctx.world.settle) {
     try { ctx.world.settle(24); } catch { /* keep streaming live */ }

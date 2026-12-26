@@ -8,11 +8,10 @@
  *   node scripts/build-toronto-site.mjs <path-to-toronto-simulator-checkout>
  *   (or set TORONTO_SIMULATOR_DIR)
  *
- * Needs Bun (https://bun.sh) on PATH. The only changes made to the upstream source are two small
- * hooks (scripts/toronto-simulator-extcam.patch): the camera hook in src/app/player.ts (when
- * window.__extCam is set, fly mode uses this game's chase camera) and `window.__torBoot = sim`
- * in src/main.ts so the game's loading screen can show the engine's real loading progress.
- * Everything else in public/toronto is the unmodified production build of that repository,
+ * Needs Bun (https://bun.sh) on PATH. Local changes synchronize the external camera/player,
+ * expose loading progress, and preserve desktop city detail in Auto/Balanced.
+ * These changes are recorded in scripts/toronto-simulator-extcam.patch.
+ * The city model and assets are the upstream production build,
  * including its data, textures, workers and licence files.
  */
 import { existsSync, rmSync, cpSync, readFileSync, writeFileSync } from 'node:fs';
@@ -53,6 +52,38 @@ if (!player.includes('__extCam')) {
   writeFileSync(playerPath, player.replace(before, after));
   console.log('patched src/app/player.ts (__extCam camera hook)');
 }
+// Keep streaming orientation and player-dependent systems aligned with the chase camera.
+player = readFileSync(playerPath, 'utf8');
+const cameraOnly = 'if (ext) { cam.setPosition(ext.x, ext.y, ext.z);';
+const cameraAndPlayer = 'if (ext) { this.x = ext.x; this.y = ext.y; this.z = ext.z; this.yaw = ext.yaw; this.pitch = ext.pitch; cam.setPosition(ext.x, ext.y, ext.z);';
+if (!player.includes(cameraAndPlayer)) {
+  if (!player.includes(cameraOnly)) throw new Error('Toronto external camera hook changed upstream');
+  writeFileSync(playerPath, player.replace(cameraOnly, cameraAndPlayer));
+}
+const simulationPath = join(src, 'src', 'app', 'simulation.ts');
+let simulation = readFileSync(simulationPath, 'utf8');
+const oldApply = 'else p.apply(cam); D.apply(cam, dt);';
+const syncedApply = 'else { p.apply(cam); yaw = p.yaw; pitch = p.pitch; } D.apply(cam, dt);';
+if (!simulation.includes(syncedApply)) {
+  if (!simulation.includes(oldApply)) throw new Error('Toronto camera application changed upstream');
+  writeFileSync(simulationPath, simulation.replace(oldApply, syncedApply));
+}
+// Desktop Auto favors building detail over 60 FPS; keep upstream phone memory caps.
+const qualityPath = join(src, 'src', 'app', 'quality.ts');
+let quality = readFileSync(qualityPath, 'utf8');
+for (const [before, after] of [
+  ["LEAN ? SMALL : { auto: { min: 0, max: 10, start: 7 }", "LEAN ? SMALL : { auto: { min: 6, max: 10, start: 7 }"],
+  ['balanced: { min: 0, max: 6, start: 6 }', 'balanced: { min: 6, max: 6, start: 6 }'],
+  ['Math.min(LADDER.length - 1, Math.max(0, Math.round(rung)))', 'Math.min(this.preset.max, Math.max(this.preset.min, Math.round(rung)))'],
+  ["this.step = id === 'auto' ? this.first : PRESETS[id].start;", "this.step = Math.min(PRESETS[id].max, Math.max(PRESETS[id].min, id === 'auto' ? this.first : PRESETS[id].start));"],
+]) {
+  if (quality.includes(after)) continue;
+  if (!quality.includes(before)) throw new Error('Toronto quality ladder changed upstream');
+  quality = quality.replace(before, after);
+}
+writeFileSync(qualityPath, quality);
+const check = spawnSync(process.execPath, [join(repo, 'tests', 'toronto-quality.test.mjs'), qualityPath], { stdio: 'inherit' });
+if (check.status !== 0) process.exit(check.status ?? 1);
 
 // 1b. Progress hook: expose the simulator while it loads so the loader can read its progress.
 const mainPath = join(src, 'src', 'main.ts');

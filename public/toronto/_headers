@@ -1,6 +1,6 @@
 # written by tools/build.ts
 /
-  Link: </f/main.3412b5aa.js>; rel=preload; as=script; crossorigin
+  Link: </f/main.f4b939c6.js>; rel=preload; as=script; crossorigin
   Link: </f/textures/rooms/rooms.ce1033e6.json>; rel=preload; as=fetch; crossorigin
 /f/*
   Cache-Control: public, max-age=31536000, immutable

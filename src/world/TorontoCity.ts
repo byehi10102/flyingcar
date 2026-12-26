@@ -77,8 +77,10 @@ export type TorontoSiteWindow = Window & {
 
 export const TOR_SPAWN = { x: -15.2, z: -536.98, yaw: -1.575 };
 /** City-only Toronto: HUD/start screen, walking hands, people, traffic, audio and photos off. */
+// `device` is left to the engine: it detects phones/tablets (LEAN mode: smaller caps, memory
+// guard, low quality ladder) and uses the desktop profile on computers.
 export const TOR_FRAME_PATH =
-  'toronto/index.html?ui=0&device=computer&mode=fly' +
+  'toronto/index.html?ui=0&mode=fly' +
   `&x=${TOR_SPAWN.x}&z=${TOR_SPAWN.z}&yaw=${TOR_SPAWN.yaw}` +
   '&weather=clear&season=summer&hour=14&clock=0&quality=auto';
 
@@ -461,7 +463,7 @@ export async function loadTorontoCity(
   emit('Starting Toronto city engine', 0.05);
   if (typeof navigator !== 'undefined' && !('gpu' in navigator)) {
     throw new Error(
-      'Toronto needs a WebGPU-capable browser (Chrome, Edge or Safari 26+). Try another browser or choose another city.'
+      'Toronto needs a WebGPU-capable browser (Chrome, Edge or Safari 26+; on iPhone/iPad that means iOS 26+). Try another browser or choose another city.'
     );
   }
 

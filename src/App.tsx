@@ -561,7 +561,7 @@ export function App() {
             };
             tickWait();
             let siteReady = false;
-            while (!disposed && performance.now() - waitStart < 180000) {
+            while (!disposed && performance.now() - waitStart < 300000) {
               try {
                 const fw = sw && sw.__fw;
                 const ctx = sw && sw.__siteCtx;

@@ -43,13 +43,16 @@ A slim **Quality** bar sits in the HUD (under the quick-action buttons) and on t
 
 | Setting | Car canvas (Three.js) | Manhattan (BikeNYC) | San Francisco (RideAroundSF) | Toronto |
 |---|---|---|---|---|
-| Auto | DPR capped at 1.5 | site default ratio (1.5) | site's adaptive governor | site's adaptive ladder (`auto`) |
+| Auto | DPR capped at 1.5 | site default ratio (1.5) | site's adaptive governor (low + slim on phones) | desktop detail floor at rung 6; native phone caps |
 | Performance | 0.75× | ratio capped at 0.7 | governor `low` | preset `performance` |
 | Balanced | 1× | ratio capped at 1.0 | governor `mid` | preset `balanced` |
 | Ultra | 2× | ratio 2.0 | governor `high` + 1.25 burn | preset `ultra` |
 
 Auto is hands-off: each embedded engine keeps its own adaptive ladder and only the car renderer
-uses a fixed DPR cap.
+uses a fixed DPR cap. Phones and tablets get each engine's own lighter mode automatically —
+BikeNYC's `phone` tier (its lighter texture set is mirrored), RideAroundSF's `low` quality with
+its memory-slim mode and small `.s.webp` textures, and Toronto's `LEAN` pocket mode — and no
+engine is forced to desktop quality on handhelds.
 
 ## Cities
 On first load a city picker shows a rendered snapshot of each city model. Click **Manhattan**,
@@ -75,6 +78,10 @@ are extracted from BikeNYC's packs + tree census into `public/models/site-obstac
 collision; anything sitting inside or within 0.9 m of the carriageway is skipped so raw site points never
 become invisible bumps. A soft contact shadow grounds the car in embedded mode, and the loading bar is
 driven by the site's real asset/tile/system progress instead of a fixed 99%.
+
+On iPhones/iPads BikeNYC switches to its `phone` quality tier (a lighter texture set from
+`phone/*`); those files are mirrored too, so the phone tier loads without missing-file errors and
+keeps trees, signs and street furniture.
 
 BikeNYC also models the cities around Manhattan (Jersey City, Hoboken, Brooklyn, Queens, the Bronx,
 Staten Island) as its low-detail "shore" land and buildings; the game's OSM dataset only covers
@@ -106,8 +113,10 @@ from each loaded tile provide rooftop heights for landing and altitude-aware col
 collider remains solid so the car crashes into anything. The SF minimap is generated from the site's road
 graph and terrain heightmap; district names come from its graph (`NOB HILL — CALIFORNIA STREET`). Spawn is
 on California Street at Nob Hill. Streaming is kept ahead of the car: a wider detailed radius (420 m near /
-1,380 m mid), ahead-of-camera tile prefetch based on velocity, and the loader waits for the wider spawn
-area to settle before clearing. Tunnels (Stockton, Broadway, Geary, Presidio Parkway, …) have deck
+1,380 m mid, ahead-of-camera tile prefetch based on velocity) on desktop, and a lighter band on
+phones/tablets (140 m near; no-wide mode limits the outer radius to 330 m); the loader waits for the spawn area of that band to settle
+before clearing. The site's own governor picks quality (`low` + memory-slim on phones, its measured
+tier on desktop); the Quality bar overrides it live. Tunnels (Stockton, Broadway, Geary, Presidio Parkway, …) have deck
 profiles between their portal heights, an in-game concrete bore shell, and portals that follow the
 loaded terrain; bridge/tunnel guard rails, corridor walls and parked-car/tile-seam colliders no
 longer block or teleport the car, and low parallel decks no longer lift a car off the street beside
@@ -120,20 +129,26 @@ Toronto is the **actual Toronto city model** from
 `public/toronto/` by `node scripts/build-toronto-site.mjs <checkout>` (pinned commit in
 `scripts/toronto-simulator-pin.txt`). The upstream WebGPU engine (PlayCanvas + WGSL compute
 shaders, 12,400 real buildings, landmarks, streets, trees, street furniture, weather, time of
-day and seasons) runs in the embedded iframe beneath the supercar canvas. Two small hooks are
-added to the upstream source (`scripts/toronto-simulator-extcam.patch`): fly mode follows
+day and seasons) runs in the embedded iframe beneath the supercar canvas. Integration changes
+are recorded in `scripts/toronto-simulator-extcam.patch`: fly mode follows
 `window.__extCam`, which our chase camera updates every frame, and `window.__torBoot = sim`
 exposes the simulator while it loads so our loading screen shows the engine's real progress.
+Player position and streaming direction follow the chase camera. Desktop Auto/Balanced preserve
+building detail at rung 6 or higher, allowing lower frame rates under load.
 
 `src/world/TorontoCity.ts` drives the game from the running engine: physics queries its collider
 (`kindAt`, `ground`, `move`), building footprints provide roofs and vehicle collision, district
 names come from `sim.state` (`SHERATON CENTRE — QUEEN ST W`), and the minimap is drawn from its
 street graph. Spawn is on Queen Street West beside Old City Hall. As in the other cities the
 city is shown without pedestrians, traffic, audio or site UI (`disableNpcs()` zeroes
-`sim.peds/vehicles`, stops `sim.update`, caps crowd/fleet and mutes sound). Quality maps onto
-the site's own `sim.setQuality` presets.
+`sim.peds/vehicles`, stops `sim.update`, caps crowd/fleet and mutes sound). The engine's `device`
+query is left to its own detection, so phones/tablets run its `LEAN` pocket mode (lower rung cap,
+memory guard, smaller crowds). Quality uses `sim.setQuality`; repeating the current setting
+preserves calibration and reconstruction. Desktop Auto uses rungs 6–10, Balanced holds 6,
+and Performance/Ultra retain upstream presets. Phone presets retain upstream memory limits.
 
-**WebGPU is required** by the upstream engine (Chrome, Edge or Safari 26+); without it the
+**WebGPU is required** by the upstream engine (Chrome, Edge or Safari 26+, i.e. iOS 26+ on
+iPhone/iPad); without it the
 loading screen explains why and offers to pick another city. Everything else in `public/toronto/`
 is the unmodified production build, including its `LICENSE.txt` and `CREDITS.md`.
 

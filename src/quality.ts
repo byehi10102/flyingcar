@@ -18,6 +18,19 @@ export const QUALITY_OPTIONS: { id: QualitySetting; label: string; hint: string 
 
 const STORAGE_KEY = 'aero.quality';
 
+/** Phones/tablets: keep embedded engines on their lighter, memory-friendly presets. */
+export function isHandheldDevice(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const ua = navigator.userAgent || '';
+    if (/Android|iPhone|iPad|iPod|Mobile/i.test(ua)) return true;
+    if (/Macintosh/i.test(ua) && (navigator.maxTouchPoints || 0) > 1) return true;
+    return !!window.matchMedia?.('(pointer: coarse)').matches && !!window.matchMedia?.('(hover: none)').matches;
+  } catch {
+    return false;
+  }
+}
+
 export function loadQualitySetting(): QualitySetting {
   try {
     const saved = localStorage.getItem(STORAGE_KEY);
@@ -53,8 +66,11 @@ export function applySiteQuality(cityId: 'manhattan' | 'sf' | 'toronto', win: Wi
   if (!w) return;
   try {
     if (cityId === 'toronto') {
-      // Toronto's own presets are auto / performance / balanced / ultra — same names as ours.
-      w.__sim?.setQuality?.(q);
+      // setQuality() resets calibration and temporal reconstruction; only apply actual changes.
+      const sim = w.__sim as { setQuality?: (q: QualitySetting) => void; state?: { quality?: string } } | undefined;
+      if (!sim?.setQuality) return;
+      const current = sim.state?.quality;
+      if (current !== q) sim.setQuality?.(q);
       return;
     }
     if (cityId === 'sf') {

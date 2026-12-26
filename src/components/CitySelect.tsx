@@ -12,7 +12,7 @@ interface Props {
 export const CitySelect: React.FC<Props> = ({ onSelect, quality, onQualityChange }) => {
   const base = import.meta.env.BASE_URL || '/';
   return (
-    <div className="relative flex h-dvh w-screen flex-col items-center justify-center overflow-hidden bg-[#06090e] px-4 py-6 text-white select-none">
+    <div className="relative h-dvh w-screen overflow-x-hidden overflow-y-auto bg-[#06090e] text-white select-none">
       {/* Ambient background: skyline glow + subtle grid */}
       <div
         className="pointer-events-none absolute inset-0 opacity-80"
@@ -35,7 +35,9 @@ export const CitySelect: React.FC<Props> = ({ onSelect, quality, onQualityChange
         }}
       />
 
-      <header className="relative z-10 mb-6 flex flex-col items-center text-center sm:mb-8">
+      {/* min-h-full + justify-center: centered on desktop, scrollable from the top on phones */}
+      <div className="relative z-10 flex min-h-full w-full flex-col items-center justify-center px-4 py-6">
+      <header className="relative z-10 mb-6 flex flex-col items-center text-center sm:mb-6">
         <span className="font-mono-tech mb-2 rounded-full border border-sky-400/30 bg-sky-500/10 px-3 py-1 text-[10px] tracking-[0.28em] text-sky-300 uppercase">
           AERO-V12 // WORLD SELECT
         </span>
@@ -108,6 +110,7 @@ export const CitySelect: React.FC<Props> = ({ onSelect, quality, onQualityChange
           · Manhattan model: BikeNYC · San Francisco model: RideAroundSF
         </span>
       </footer>
+      </div>
     </div>
   );
 };
