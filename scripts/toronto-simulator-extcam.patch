@@ -1,4 +1,4 @@
-﻿diff --git a/src/app/player.ts b/src/app/player.ts
+diff --git a/src/app/player.ts b/src/app/player.ts
 index 90e9402..e61a9e1 100644
 --- a/src/app/player.ts
 +++ b/src/app/player.ts
@@ -16,3 +16,16 @@ index 90e9402..e61a9e1 100644
      const amp = this.running ? 0.034 : 0.017, up = Math.abs(Math.sin(this.bob)) * amp * this.lean, side = Math.sin(this.bob) * amp * 0.55 * this.lean, c = Math.cos(this.yaw), s = Math.sin(this.yaw);
      cam.setPosition(this.x + c * side, this.feet + this.eye + up - this.dip + this.shiver(0), this.z - s * side);
      cam.setEulerAngles((this.pitch * 180) / Math.PI, (this.yaw * 180) / Math.PI, -Math.sin(this.bob) * 0.18 * this.lean + this.shiver(1) * 9);
+diff --git a/src/main.ts b/src/main.ts
+index 922af62..a3357ca 100644
+--- a/src/main.ts
++++ b/src/main.ts
+@@ -38,6 +38,8 @@ async function boot(): Promise<void> {
+   if (!navigator.gpu) throw new NoWebGpu('This browser has no WebGPU'); // before it loads a city that it cannot show
+   if (!pocket) fetchFirst(); const files = fetchCity(); if (q.get('ui') !== '0') openStart(root, files, PLACES, asked, () => sight(pocket), BEYOND, !!back?.over); else root.replaceChildren(); // the map stands there before anybody has asked for the graphics chip
+   const canvas = document.getElementById('view') as HTMLCanvasElement, engine = await moving(createEngine(canvas, 2.3e6)), sim = new Simulation(engine, canvas, files), W = window as unknown as Record<string, unknown>;
++  // AERO-V12 patch: the host game reads loading progress from this object.
++  (window as unknown as { __torBoot?: unknown }).__torBoot = sim;
+   const chip = (engine.device as unknown as { wgpu: GPUDevice }).wgpu, stayedBlack = watchChip(chip); heavyThings(sim, engine.app, engine.device, engine.camera, chip); void files.then((f) => heavyThings(f), () => {}); whenGone(() => { untilThen(sim); engine.device.fire('destroy'); chip.destroy(); });
+   if (q.has('debug')) (await import('./dev/gpu-debug.ts')).traceGpuErrors((engine.device as unknown as { wgpu: GPUDevice }).wgpu);
+   if (q.get('ui') !== '0') sim.hud = createHud(root, sim, sim.mapData);

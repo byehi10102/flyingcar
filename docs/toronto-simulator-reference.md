@@ -2,13 +2,13 @@
 
 Toronto in this game is the **actual city from
 [hhaidar/toronto-simulator](https://github.com/hhaidar/toronto-simulator)**, not a
-recreation. The repository is pinned at commit `473a7c48f667218ecf96937d62ced18e2529701c`
+recreation. The repository is pinned at commit `f0db0261365f6f22b5fa933a2c11a40fd5dde26f`
 (see `scripts/toronto-simulator-pin.txt`) and built with Bun into `public/toronto/`.
 
 ```
 public/toronto/            production build of the repo (index.html + f/main.<hash>.js + f/…)
-scripts/build-toronto-site.mjs   patches the camera hook, runs `bun run build`, copies dist/
-scripts/toronto-simulator-extcam.patch   the one source change we make (documented below)
+scripts/build-toronto-site.mjs   patches the two hooks, runs `bun run build`, copies dist/
+scripts/toronto-simulator-extcam.patch   the source hooks we make (documented below)
 scripts/toronto-simulator-pin.txt        upstream commit the build came from
 src/world/TorontoCity.ts   CityWorld provider: physics, minimap, engine host, quality
 ```
@@ -19,10 +19,16 @@ src/world/TorontoCity.ts   CityWorld provider: physics, minimap, engine host, qu
 node scripts/build-toronto-site.mjs path/to/toronto-simulator   # needs bun on PATH
 ```
 
-The script applies one tiny patch to `src/app/player.ts`: in `fly` mode, if
-`window.__extCam` exists, the PlayCanvas camera uses that position/yaw/pitch. Our chase camera
-writes `__extCam` every frame (`App.tsx → syncSiteCamera`), so the site renders around the
-supercar. Nothing else in the upstream source is changed.
+The script applies two tiny hooks to the upstream source:
+
+- `src/app/player.ts`: in `fly` mode, if `window.__extCam` exists, the PlayCanvas camera uses that
+  position/yaw/pitch. Our chase camera writes `__extCam` every frame (`App.tsx → syncSiteCamera`),
+  so the site renders around the supercar.
+- `src/main.ts`: right after `new Simulation(...)`, `window.__torBoot = sim` exposes the simulator
+  while `sim.load()` is still streaming so our loading screen can show `state.loading` /
+  `state.loadingLabel` (the site only assigns `window.__sim` after loading completes).
+
+Nothing else in the upstream source is changed.
 
 **Licence / credit**: Toronto Simulator License 1.0 (AGPL-3 terms plus a no-violence clause).
 `public/toronto/LICENSE.txt` and `CREDITS.md` ship with the build. The city picker and README
@@ -32,7 +38,9 @@ Read the licence before distributing — it restricts violent uses.
 **Runtime shape (city-only, no iframe HUD)**
 
 - URL: `toronto/index.html?ui=0&mode=fly&x=-15.2&z=-536.98&yaw=-1.575&weather=clear&season=summer&hour=14&clock=0&quality=auto`
-- The site exposes `window.__sim` (the `Simulation` object). We read:
+- The site exposes `window.__sim` (the `Simulation` object) once loading finishes and
+  `window.__torBoot` (the same object) while it loads; the loader reads the live state from
+  `__torBoot ?? __sim`. We read:
   - `sim.state.{ready, loading, loadingLabel, street, nearby, quality, level, counts}`
   - `sim.world.{collider, buildings, streets, sim, crowd, fleet, farTraffic, heightAt}`
   - `sim.setQuality(q)`, `sim.setVolume(v)`, `sim.toggleMute()`

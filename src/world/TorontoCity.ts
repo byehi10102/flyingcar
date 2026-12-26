@@ -467,7 +467,9 @@ export async function loadTorontoCity(
 
   const started = performance.now();
   let ready = false;
-  while (!isDisposed() && performance.now() - started < 120000) {
+  // The production build is ~300 MB and needs WebGPU shader compilation, so first loads on slower
+  // machines can legitimately take minutes; the loop reports real progress from the engine.
+  while (!isDisposed() && performance.now() - started < 300000) {
     const sim = siteWin.__sim;
     const boot = siteWin.__torBoot;
     const elapsed = performance.now() - started;

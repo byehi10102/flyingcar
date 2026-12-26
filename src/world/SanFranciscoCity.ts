@@ -12,6 +12,9 @@ interface SfGround { y: number; cls: number; deck: boolean }
 interface SfNear {
   fat: Float32Array;
   who: Int32Array;
+  seg?: Float32Array;
+  cells?: Map<number, number[]>;
+  rcell?: Map<number, number[]>;
   round?: Array<{ x: number; z: number; r: number; kind: string }>;
 }
 interface SfTileArrays {
@@ -72,6 +75,7 @@ interface SfEdge {
   wl?: number;
   wr?: number;
   walk?: number;
+  lanes?: number;
   ya?: number;
   yb?: number;
   ys?: Float32Array;
@@ -110,6 +114,12 @@ interface TunnelBore {
   mesh: THREE.Mesh;
   path: TunnelBorePath[];
   half: number;
+}
+/** One tunnel bore/junction whose deck elevation follows its portal heights. */
+interface TunnelChain {
+  edges: SfEdge[];
+  portals: Array<{ n: number; x: number; z: number; y: number }>;
+  nodes: Array<{ n: number; w: number[] }>;
 }
 interface SfCtx {
   world: SfWorld;
@@ -154,8 +164,8 @@ export class SanFranciscoCity implements CityWorld {
   public readonly spawn: { x: number; y: number; z: number; heading: number };
   public readonly minimap: MinimapData;
   public readonly waterY: number;
-  /** Interior tunnel shells drawn on the game canvas so the Yerba Buena car tunnels read as tunnels. */
-  public readonly extraVisual: THREE.Group | null = null;
+  /** Interior tunnel shells drawn on the game canvas so the car tunnels read as tunnels. */
+  public readonly extraVisual: THREE.Group = new THREE.Group();
   private readonly tunnelBores: TunnelBore[] = [];
   private readonly world: SfWorld;
   private readonly graph: SfGraph;
@@ -163,12 +173,14 @@ export class SanFranciscoCity implements CityWorld {
   private guard: BridgeGuard | null;
   private readonly camera?: { position: { x: number; y: number; z: number } };
   private readonly roofCache = new WeakMap<object, TileRoofs | null>();
+  private readonly tunnelChains: TunnelChain[] = [];
+  private tunnelsSettled = false;
   private lastFocusX = NaN;
   private lastFocusZ = NaN;
   private focusVelX = 0;
   private focusVelZ = 0;
   /** Yerba Buena tunnel portals: the bridges feature put end rails across these; ignore those. */
-  private yerbaPortals: Array<{ x: number; z: number }> = [];
+  private deckPortals: Array<{ x: number; z: number }> = [];
 
   constructor(ctx: SfCtx) {
     this.world = ctx.world;
@@ -177,7 +189,9 @@ export class SanFranciscoCity implements CityWorld {
     this.guard = ctx.bridgeGuard ?? null;
     this.camera = ctx.camera;
     this.fixYerbaTunnel();
-    this.extraVisual = this.buildTunnelOverlay();
+    this.fixTunnels();
+    this.refreshTunnelDecks();
+    this.buildTunnelOverlay();
     this.waterY = Number(ctx.index?.sea ?? 0.6);
     // A wider detailed band plus ahead-of-camera prefetch keeps tiles ready at speed.
     if (this.world.radius) {
@@ -204,10 +218,29 @@ export class SanFranciscoCity implements CityWorld {
   }
 
   private sanitizeNear(slot: SfSlot | undefined): void {
-    const near = slot?.near;
-    if (!near || !near.fat || !near.who) return;
-    for (let i = 0; i < near.fat.length; i++) {
-      if (near.who[i] >= 0) near.fat[i] = -1e9; // parked-car capsule: visuals/feature disabled
+    const near = slot?.near as (SfNear & { __aeroClean?: boolean }) | null | undefined;
+    if (!near || !near.fat || !near.who || near.__aeroClean) return;
+    near.__aeroClean = true;
+    const seg = near.seg, fat = near.fat, who = near.who;
+    for (let i = 0; i < fat.length; i++) {
+      if (who[i] >= 0) fat[i] = -1e9; // parked-car capsule: visuals/feature disabled
+    }
+    // Wall segments that run deep through a street's carriageway are tile-seam building artifacts
+    // (neighbouring tiles both cut a building footprint at the seam): they must not block the road.
+    if (seg && this.graph && fat.length > 0) {
+      for (let i = 0; i < fat.length; i++) {
+        if (who[i] !== -1 || fat[i] < -1e6) continue;
+        const ax = seg[i * 4], az = seg[i * 4 + 1], bx = seg[i * 4 + 2], bz = seg[i * 4 + 3];
+        for (const t of [0.2, 0.5, 0.8]) {
+          const mx = ax + (bx - ax) * t, mz = az + (bz - az) * t;
+          try {
+            const road = this.graph.nearest(mx, mz, 12, (e) => e.cls !== 'pedestrian' && (e.lanes ?? 0) > 0);
+            if (!road || !road.edge || road.edge.tunnel) continue;
+            const w = road.side > 0 ? (road.edge.wr ?? 0) : (road.edge.wl ?? 0);
+            if (w > 0.8 && Math.abs(road.side) < w - 0.2) { fat[i] = -1e9; break; }
+          } catch { /* keep the collider if the graph is not ready */ }
+        }
+      }
     }
     // Trees rendered on bridge decks are filtered out by the trees features; drop their colliders too.
     if (near.round && this.graph) {
@@ -221,7 +254,22 @@ export class SanFranciscoCity implements CityWorld {
     }
   }
 
+  /**
+   * Makes sure the tile under a point and its eight neighbours were sanitized. A tile loaded after
+   * its 'tile' event (or straddling a seam) can otherwise keep parked-car colliders that bump the car.
+   */
+  private sanitizeAround(x: number, z: number): void {
+    const ti = Math.floor(x / 256), tj = Math.floor(z / 256);
+    for (let i = ti - 1; i <= ti + 1; i++) {
+      for (let j = tj - 1; j <= tj + 1; j++) {
+        const near = this.world.slots.get(`${i}_${j}`)?.near as (SfNear & { __aeroClean?: boolean }) | null | undefined;
+        if (near && !near.__aeroClean) this.sanitizeNear(this.world.slots.get(`${i}_${j}`));
+      }
+    }
+  }
+
   public update(dt: number, focus?: THREE.Vector3): void {
+    if (!this.tunnelsSettled) this.refreshTunnelDecks();
     if (!this.guard) this.guard = this.ctxRef.bridgeGuard ?? null;
     if (focus) this.updateTunnelOverlay(focus.x, focus.y, focus.z);
     if (!focus || !this.world.update) return;
@@ -322,7 +370,7 @@ export class SanFranciscoCity implements CityWorld {
         if (cur === end) break;
       }
       if (cur !== end || order.length < 2) continue;
-      this.yerbaPortals.push({ x: nx[start], z: nz[start] }, { x: nx[end], z: nz[end] });
+      this.deckPortals.push({ x: nx[start], z: nz[start] }, { x: nx[end], z: nz[end] });
       const cum: number[] = [0];
       for (let k = 1; k < order.length; k++) {
         const e = chainEdges.find((x) => (x.a === order[k - 1] && x.b === order[k]) || (x.b === order[k - 1] && x.a === order[k]));
@@ -347,18 +395,203 @@ export class SanFranciscoCity implements CityWorld {
   }
 
   /**
-   * The Yerba Buena tunnel bores have no interior geometry in the source world (their tiles are
-   * the hill above), so draw inward-facing concrete shells on the game canvas while driving inside.
+   * The source world only serves bridge-flagged edges as decks (`graph.deck()` ignores tunnels), so
+   * every road tunnel is buried under the hill terrain of its tiles. Give each drivable tunnel
+   * chain a deck profile between its portal road heights (Broadway, Stockton, Geary, Presidio
+   * Parkway, MacArthur, San Jose Ave, …) so the car drives through the bore. Chains that surface
+   * only in unmodeled water or dead-end on themselves (Marin) are left alone.
    */
-  private buildTunnelOverlay(): THREE.Group | null {
-    if (!this.graph || !Array.isArray(this.graph.edges)) return null;
-    const group = new THREE.Group();
+  private fixTunnels(): void {
+    const g = this.graph;
+    const edges = g.edges;
+    const nx = g.nx, nz = g.nz, out = g.out;
+    if (!Array.isArray(edges) || !nx || !nz || !Array.isArray(out) || !g.level) return;
+    const drivable = (e: SfEdge) => e.cls !== 'pedestrian' && e.cls !== 'busway' && (e.lanes ?? 0) > 0;
+    const isTunnel = (e: SfEdge) => !!e.tunnel && !e.bridge && !e.ys && drivable(e);
+    const terrainY = (x: number, z: number): number | null => {
+      try {
+        const tg = this.world.ground(x, z, -1e9); // terrain only: graph.deck() skips every deck
+        return tg.cls === 10 ? null : tg.y;
+      } catch {
+        return null;
+      }
+    };
+    const done = new Set<SfEdge>();
+    for (const first of edges) {
+      if (!first || !isTunnel(first) || done.has(first)) continue;
+      done.add(first);
+      const comp: SfEdge[] = [];
+      const stack = [first];
+      while (stack.length) {
+        const e = stack.pop()!;
+        comp.push(e);
+        for (const n of [e.a, e.b]) {
+          if (n === undefined) continue;
+          for (const oi of out[n] ?? []) {
+            const o = edges[oi];
+            if (o && isTunnel(o) && !done.has(o)) { done.add(o); stack.push(o); }
+          }
+        }
+      }
+      const inComp = new Set(comp);
+      const nodes = new Set<number>();
+      for (const e of comp) for (const n of [e.a, e.b]) if (n !== undefined) nodes.add(n);
+      // Portal nodes join the rest of the drivable network. A portal's height is the connected
+      // road's height there (deck level when it meets a viaduct, otherwise the road surface).
+      const portalY = new Map<number, number>();
+      for (const n of nodes) {
+        let y: number | null = null;
+        for (const oi of out[n] ?? []) {
+          const o = edges[oi];
+          if (!o || inComp.has(o) || !drivable(o)) continue;
+          if (o.bridge || o.ys || o.ya !== 0 || o.yb !== 0 || o.__aeroDeck) {
+            y = g.level(o, o.a === n ? 0 : (o.len ?? 0));
+          }
+          break;
+        }
+        if (y === null) y = terrainY(nx[n], nz[n]);
+        if (y !== null && Number.isFinite(y)) portalY.set(n, y);
+      }
+      const portals = [...portalY.entries()];
+      if (portals.length < 2) continue; // dead end, or surfacing in unmodeled water
+      // Graph distance inside the tunnel chain from every portal (to blend the elevation profile).
+      const dist = portals.map(() => new Map<number, number>());
+      portals.forEach(([src], pi) => {
+        const d = dist[pi];
+        d.set(src, 0);
+        const open = new Set<number>([src]);
+        while (open.size) {
+          let cur = -1, best = Infinity;
+          for (const n of open) { const v = d.get(n)!; if (v < best) { best = v; cur = n; } }
+          open.delete(cur);
+          for (const oi of out[cur] ?? []) {
+            const o = edges[oi];
+            if (!o || !inComp.has(o)) continue;
+            const other = o.a === cur ? o.b : o.a;
+            if (other === undefined) continue;
+            const nd = best + Math.max(1, o.len || 0);
+            if (nd < (d.get(other) ?? Infinity)) { d.set(other, nd); open.add(other); }
+          }
+        }
+      });
+      // Blend weights of every node from the portals (graph distance inside the bore).
+      const nodeW: Array<{ n: number; w: number[] }> = [];
+      for (const n of nodes) {
+        if (portals.length === 2) {
+          const d0 = dist[0].get(n), d1 = dist[1].get(n);
+          if (d0 === undefined || d1 === undefined) continue;
+          const t = d0 + d1 > 0 ? d0 / (d0 + d1) : 0.5;
+          nodeW.push({ n, w: [1 - t, t] });
+        } else {
+          const raw = portals.map((_, pi) => { const dn = dist[pi].get(n); return dn === undefined ? 0 : 1 / ((dn + 25) * (dn + 25)); });
+          const sum = raw.reduce((a, b) => a + b, 0);
+          if (sum > 0) nodeW.push({ n, w: raw.map((v) => v / sum) });
+        }
+      }
+      const chain: TunnelChain = {
+        edges: comp,
+        portals: portals.map(([n, y]) => ({ n, x: nx[n], z: nz[n], y })),
+        nodes: nodeW,
+      };
+      for (const e of comp) {
+        // Not flagged `bridge`: the source graph.deck() only serves real viaducts and would let these
+        // shallow tunnel decks compete with surface streets; the wrapper's corridor logic owns them.
+        e.__aeroDeck = true;
+      }
+      this.applyTunnelChain(chain);
+      this.tunnelChains.push(chain);
+      for (const [n] of portals) this.deckPortals.push({ x: nx[n], z: nz[n] });
+    }
+  }
+
+  private applyTunnelChain(chain: TunnelChain): void {
+    const nodeY = new Map<number, number>();
+    for (const { n, w } of chain.nodes) {
+      let sum = 0, wsum = 0;
+      for (let i = 0; i < w.length; i++) { sum += chain.portals[i].y * w[i]; wsum += w[i]; }
+      if (wsum > 0) nodeY.set(n, sum / wsum);
+    }
+    for (const e of chain.edges) {
+      if (e.a === undefined || e.b === undefined) continue;
+      const ya = nodeY.get(e.a), yb = nodeY.get(e.b);
+      if (ya === undefined || yb === undefined) continue;
+      const pts = e.pts, n = pts.length / 2;
+      const ys = new Float32Array(n);
+      for (let i = 0; i < n; i++) {
+        const t = e.at ? (e.at[i] ?? e.at[e.at.length - 1]) / (e.len || 1) : i / (n - 1 || 1);
+        ys[i] = ya + (yb - ya) * Math.max(0, Math.min(1, t));
+      }
+      e.ya = ya; e.yb = yb; e.ys = ys;
+    }
+  }
+
+  /**
+   * Tile-local ground is more precise than the far heightmap the constructor starts from (hills only),
+   * so portal heights are refreshed as soon as the portal tiles are streamed in.
+   */
+  private refreshTunnelDecks(): void {
+    if (!this.tunnelChains.length) { this.tunnelsSettled = true; return; }
+    let pending = false;
+    for (const chain of this.tunnelChains) {
+      const inChain = new Set(chain.edges);
+      let changed = false;
+      for (const p of chain.portals) {
+        let y: number | null = null, external = false;
+        for (const oi of this.graph.out?.[p.n] ?? []) {
+          const o = this.graph.edges[oi];
+          if (!o || inChain.has(o) || o.cls === 'pedestrian' || o.cls === 'busway' || !((o.lanes ?? 0) > 0)) continue;
+          external = true;
+          if (o.bridge || o.ys || o.ya !== 0 || o.yb !== 0 || o.__aeroDeck) {
+            y = this.graph.level ? this.graph.level(o, o.a === p.n ? 0 : (o.len ?? 0)) : null;
+          }
+          break;
+        }
+        if (external && y !== null && Number.isFinite(y)) {
+          if (Math.abs(y - p.y) > 0.02) { p.y = y; changed = true; }
+          continue;
+        }
+        // Terrain-based portal: needs the tile's precise (near, LOD 0) ground height.
+        const slot = this.world.slot(p.x, p.z);
+        if (slot?.data && !slot.busy && slot.lod === 0) {
+          let ty: number | null = null;
+          try { ty = this.world.ground(p.x, p.z, -1e9).y; } catch { ty = null; }
+          if (ty !== null && Number.isFinite(ty)) {
+            if (Math.abs(ty - p.y) > 0.02) { p.y = ty; changed = true; }
+          } else pending = true;
+        } else pending = true;
+      }
+      if (changed) {
+        this.applyTunnelChain(chain);
+        this.buildTunnelOverlay();
+      }
+    }
+    if (!pending) this.tunnelsSettled = true;
+  }
+
+  /**
+   * Tunnel bores have no interior geometry in the source world (their tiles are the hill above),
+   * so draw inward-facing concrete shells on the game canvas while driving inside.
+   */
+  private buildTunnelOverlay(): void {
+    const group = this.extraVisual;
+    for (const bore of this.tunnelBores) {
+      bore.mesh.traverse((o) => {
+        const m = o as THREE.Mesh;
+        if (m.geometry) m.geometry.dispose();
+        const mat = m.material as THREE.Material | THREE.Material[] | undefined;
+        if (Array.isArray(mat)) mat.forEach((x) => x.dispose());
+        else mat?.dispose();
+      });
+    }
+    this.tunnelBores.length = 0;
+    group.clear();
     group.name = 'sf-tunnel-interior';
     group.visible = false;
-    // Tall enough that the third-person chase camera stays inside the bore.
+    if (!this.graph || !Array.isArray(this.graph.edges)) return;
+    // Cross-section scaled to each bore's ceiling: tall enough that the chase camera stays inside.
     const profile: Array<[number, number, number]> = [
-      [-1, -0.4, 0.07], [-1, 4.6, 0.11], [-0.93, 6.3, 0.085], [-0.52, 7.5, 0.05], [0, 8.1, 0.035],
-      [0.52, 7.5, 0.05], [0.93, 6.3, 0.085], [1, 4.6, 0.11], [1, -0.4, 0.07],
+      [-1, -0.05, 0.07], [-1, 0.55, 0.11], [-0.93, 0.77, 0.085], [-0.52, 0.92, 0.05], [0, 1, 0.035],
+      [0.52, 0.92, 0.05], [0.93, 0.77, 0.085], [1, 0.55, 0.11], [1, -0.05, 0.07],
     ];
     for (const e of this.graph.edges) {
       if (!e.tunnel || !e.__aeroDeck) continue;
@@ -379,7 +612,8 @@ export class SanFranciscoCity implements CityWorld {
         }
       }
       samples.push({ x: pts[(n - 1) * 2], z: pts[(n - 1) * 2 + 1], y: ys[n - 1] });
-      const half = Math.max(6.8, Math.min(9.4, Math.max(e.wr ?? 8.8, e.wl ?? 8.8) - 0.2));
+      const half = Math.max(3.9, Math.min(9.4, Math.max(e.wr ?? 8.8, e.wl ?? 8.8) - 0.2));
+      const ceiling = Math.max(5.6, Math.min(8.2, half * 0.9 + 1.6));
       const pos: number[] = [], col: number[] = [], idx: number[] = [];
       const lpos: number[] = [], lcol: number[] = [], lidx: number[] = [];
       const fpos: number[] = [], fcol: number[] = [], fidx: number[] = [];
@@ -403,13 +637,13 @@ export class SanFranciscoCity implements CityWorld {
         path.push({ x: s.x, z: s.z, y: s.y, nx, nz });
         const ring = pos.length / 3;
         for (const [lf, hh, sh] of profile) {
-          pos.push(s.x + nx * lf * half, s.y + hh, s.z + nz * lf * half);
+          pos.push(s.x + nx * lf * half, s.y + hh * ceiling, s.z + nz * lf * half);
           col.push(sh * 0.86, sh * 0.9, sh * 0.96);
         }
         const lring = lpos.length / 3;
-        for (const side of [-0.26, 0.26]) {
-          lpos.push(s.x + nx * side, s.y + 8.02, s.z + nz * side);
-          lcol.push(1.0, 0.74, 0.38);
+        for (const side of [-0.09, 0.09]) {
+          lpos.push(s.x + nx * side, s.y + ceiling - 0.08, s.z + nz * side);
+          lcol.push(0.3, 0.27, 0.2);
         }
         const fring = fpos.length / 3;
         fpos.push(s.x - nx * half, s.y - 0.03, s.z - nz * half, s.x + nx * half, s.y - 0.03, s.z + nz * half);
@@ -480,7 +714,6 @@ export class SanFranciscoCity implements CityWorld {
       group.add(mesh);
       this.tunnelBores.push({ mesh, path, half });
     }
-    return this.tunnelBores.length ? group : null;
   }
 
   private updateTunnelOverlay(x: number, y: number, z: number): void {
@@ -504,7 +737,7 @@ export class SanFranciscoCity implements CityWorld {
       }
     }
     for (const bore of this.tunnelBores) bore.mesh.visible = bore === active;
-    if (this.extraVisual) this.extraVisual.visible = !!active;
+    this.extraVisual.visible = !!active;
   }
 
   /** Every I-80 / Yerba Buena corridor segment near a point (two overlapping carriageways exist). */
@@ -514,11 +747,14 @@ export class SanFranciscoCity implements CityWorld {
     for (let k = 0; k < 5; k++) {
       const near = this.graph.nearest(
         x, z, 28,
-        (e) => !seen.has(e) && (!!e.__aeroDeck || (!!e.bridge && !!e.name && e.name.includes('Eisenhower'))),
+        (e) => !seen.has(e) && !!e.__aeroDeck,
       );
       if (!near || !near.edge) break;
       seen.add(near.edge);
       const e = near.edge;
+      // graph.nearest() clamps the projection to the segment, while `side` is measured from the
+      // infinite line: a point past the portal along the axis has dist > |side| and is NOT on the deck.
+      if (near.dist > Math.abs(near.side) + 1.0) continue;
       const half = Math.max(e.wr ?? 8.8, e.wl ?? 8.8) + (e.walk ?? 0) + 1.5;
       if (Math.abs(near.side) <= half) out.push(near);
     }
@@ -538,12 +774,45 @@ export class SanFranciscoCity implements CityWorld {
    * bridge approach. When the car is at corridor height, return the real deck level instead.
    * The two carriageways overlap closely and sit at different heights, so pick the one nearest y.
    */
+  /** Nearest drivable road to a point, with its lateral offset and own surface or deck level. */
+  private nearestRoad(x: number, z: number, yHint: number): { edge: SfEdge; side: number; level: number } | null {
+    try {
+      const near = this.graph.nearest(x, z, 30, (e) => e.cls !== 'pedestrian' && (e.lanes ?? 0) > 0);
+      if (!near || !near.edge) return null;
+      const e = near.edge;
+      const elevated = !!(e.bridge || e.ys || e.ya !== 0 || e.yb !== 0 || e.__aeroDeck);
+      const level = elevated
+        ? (this.graph.level ? this.graph.level(e, near.s) : yHint)
+        : this.world.ground(x, z, -1e9).y;
+      return { edge: e, side: near.side, level };
+    } catch {
+      return null;
+    }
+  }
+
   private corridorDeckAt(x: number, z: number, y: number): { y: number; tunnel: boolean } | null {
+    const cands = this.corridorNear(x, z);
+    if (!cands.length) return null;
+    // Terrain height here (no decks): on a street over a tunnel the car sits on the hill, not the bore.
+    let terr = -Infinity;
+    try { terr = this.world.ground(x, z, -1e9).y; } catch { /* ignore */ }
+    const road = this.nearestRoad(x, z, y);
     let best: { y: number; tunnel: boolean; d: number } | null = null;
-    for (const near of this.corridorNear(x, z)) {
+    for (const near of cands) {
       const deckY = this.corridorLevel(near);
       const d = Math.abs(y - deckY);
-      if (d <= 4.6 && (!best || d < best.d)) best = { y: deckY, tunnel: !!near.edge.tunnel, d };
+      if (d > 2.6) continue;
+      // Only when the hill sits clearly above the bore and the car is at the surface height is it on the surface.
+      if (terr > deckY + 1.2 && Math.abs(y - terr) + 0.25 < d) continue;
+      // Another road at this height is closer to the car: the car is on that road, not the corridor.
+      // (The tolerance is small: a tunnel car just under a surface street is 2 m below its terrain.)
+      if (road && road.edge !== near.edge && Math.abs(y - road.level) < 1.2 && Math.abs(road.side) + 0.25 < Math.abs(near.side)) continue;
+      // A car outside a non-tunnel deck's roadway (e.g. a surface ramp 1 m under a low highway deck)
+      // is on the road it is laterally closer to, even when the ground probe is raised above it.
+      const dkHalf = Math.max(near.edge.wr ?? 6, near.edge.wl ?? 6);
+      if (road && road.edge !== near.edge && !near.edge.tunnel && Math.abs(near.side) > dkHalf - 0.4 && Math.abs(road.side) + 0.5 < Math.abs(near.side)) continue;
+      const score = d * 2.5 + Math.abs(near.side);
+      if (!best || score < best.d) best = { y: deckY, tunnel: !!near.edge.tunnel, d: score };
     }
     return best ? { y: best.y, tunnel: best.tunnel } : null;
   }
@@ -573,18 +842,50 @@ export class SanFranciscoCity implements CityWorld {
     const deck = this.corridorDeckAt(x, z, y);
     if (deck) return { height: deck.y, type: deck.tunnel ? 'TUNNEL' : 'BRIDGE' };
     const g = this.world.ground(x, z, y);
-    if (g.deck) return { height: g.y, type: 'BRIDGE' };
+    if (g.deck) {
+      // The site's ground query prefers any deck near the requested height, so a surface street
+      // beside or under a low bridge (20th St viaduct, Treasure Island ramps) would lift the car.
+      const flat = this.surfaceInsteadOfDeck(x, z, g.y);
+      if (flat) return flat;
+      return { height: g.y, type: 'BRIDGE' };
+    }
     if (g.cls === 10) return { height: this.waterY, type: 'WATER' };
     const type = g.cls === 3 || g.cls === 4 || g.cls === 8 ? 'PARK' : 'ROAD';
     return { height: g.y, type };
   }
 
+  /** A deck pick that is really a low deck beside the surface street the car is on: return that street. */
+  private surfaceInsteadOfDeck(x: number, z: number, deckY: number): GroundInfo | null {
+    try {
+      const drivable = (e: SfEdge) => e.cls !== 'pedestrian' && (e.lanes ?? 0) > 0;
+      const dk = this.graph.nearest(x, z, 40, (e) => drivable(e) && !!(e.bridge || e.__aeroDeck || e.ys || e.ya !== 0 || e.yb !== 0));
+      if (!dk || !dk.edge) return null;
+      const dkLvl = this.graph.level ? this.graph.level(dk.edge, dk.s) : deckY;
+      if (Math.abs(dkLvl - deckY) > 2.0) return null;
+      const dkHalf = Math.max(dk.edge.wr ?? 6, dk.edge.wl ?? 6);
+      if (Math.abs(dk.side) <= dkHalf - 0.4) return null; // inside the deck's own roadway
+      const flat = this.graph.nearest(x, z, 40, (e) => drivable(e) && !e.bridge && !e.tunnel && !e.ys && e.ya === 0 && e.yb === 0);
+      if (!flat || !flat.edge) return null;
+      if (Math.abs(flat.dist) + 0.5 >= Math.abs(dk.dist)) return null;
+      const terr = this.world.ground(x, z, -1e9);
+      if (terr.deck) return null;
+      const type = terr.cls === 3 || terr.cls === 4 || terr.cls === 8 ? 'PARK' : 'ROAD';
+      return { height: terr.y, type };
+    } catch {
+      return null;
+    }
+  }
+
   public roofAt(x: number, z: number, ceilingY: number): number {
+    // In a tunnel bore the buildings above belong to the surface: there is no rooftop to land on.
+    const under = this.corridorDeckAt(x, z, ceilingY - 2.2);
+    if (under?.tunnel) return -1e9;
     const roof = this.topAt(x, z, ceilingY);
     return roof;
   }
 
   public inside(x: number, z: number, y: number): boolean {
+    if (this.corridorDeckAt(x, z, y)?.tunnel) return false;
     if (!this.world.inside(x, z)) return false;
     const top = this.topAt(x, z, 1e9);
     return top < -1e8 ? true : y < top + 0.2;
@@ -594,9 +895,10 @@ export class SanFranciscoCity implements CityWorld {
     p: { x: number; z: number },
     radius: number,
     y0: number,
-    _y1: number,
+    y1: number,
     out: { nx: number; nz: number }
   ): boolean {
+    this.sanitizeAround(p.x, p.z);
     const corridorDeck = this.corridorDeckAt(p.x, p.z, y0);
     const g = this.world.ground(p.x, p.z, y0);
     if (!corridorDeck && !g.deck && !this.nearBridgeDeck(p.x, p.z, y0)) {
@@ -606,7 +908,7 @@ export class SanFranciscoCity implements CityWorld {
       if (y0 > clearanceTop + 0.8) return false;
     }
     let hit = false;
-    // On the Yerba Buena / I-80 corridor the terrain tiles above the tunnel hold trees and
+    // On tunnel decks and the Yerba Buena / I-80 corridor the terrain tiles above hold trees and
     // buildings that have no height filter in the site collider; skip them while on the deck.
     if (!corridorDeck) {
       const worldHit = this.world.collide(p.x, p.z, radius, y0, true);
@@ -618,7 +920,7 @@ export class SanFranciscoCity implements CityWorld {
         hit = true;
       }
     }
-    if (this.collideGuard(p, radius, y0, out)) hit = true;
+    if (this.collideGuard(p, radius, y0, out, y1)) hit = true;
     if (this.collideCorridor(p, radius, y0, out)) hit = true;
     else if (this.collideBridge(p, radius, y0, out)) hit = true;
     return hit;
@@ -632,6 +934,7 @@ export class SanFranciscoCity implements CityWorld {
       if (!near || !near.edge) break;
       seen.add(near.edge);
       const e = near.edge;
+      if (near.dist > Math.abs(near.side) + 1.2) continue; // beyond the deck end, not on it
       const level = this.graph.level
         ? this.graph.level(e, near.s)
         : (e.ya ?? 0) + ((e.yb ?? 0) - (e.ya ?? 0)) * (near.s / (e.len || 1));
@@ -649,18 +952,35 @@ export class SanFranciscoCity implements CityWorld {
     const seen = new Set<SfEdge>();
     let best: SfNearGraph | null = null;
     let bestScore = Infinity;
+    let terr = -Infinity;
+    try { terr = this.world.ground(p.x, p.z, -1e9).y; } catch { /* ignore */ }
+    // A surface street near an overpass is not part of the bridge: remember the closest plain street.
+    let flat: SfNearGraph | null = null;
+    try {
+      flat = this.graph.nearest(p.x, p.z, 30, (e) => !e.bridge && !e.tunnel && !e.ys && e.ya === 0 && e.yb === 0 && e.cls !== 'pedestrian' && (e.lanes ?? 0) > 0);
+    } catch { /* ignore */ }
+    const onFlat = Math.abs(y0 - terr) < 1.2;
+    const road = this.nearestRoad(p.x, p.z, y0);
     for (let k = 0; k < 4; k++) {
       const near = this.graph.nearest(p.x, p.z, 30, (e) => !seen.has(e) && !!(e.bridge || e.__aeroDeck));
       if (!near || !near.edge) break;
       seen.add(near.edge);
       const e = near.edge;
+      if (near.dist > Math.abs(near.side) + 1.2) continue; // beyond the deck end, not on it
       const level = this.graph.level
         ? this.graph.level(e, near.s)
         : (e.ya ?? 0) + ((e.yb ?? 0) - (e.ya ?? 0)) * (near.s / (e.len || 1));
       const dy = Math.abs(y0 - level);
       if (dy > 4) continue;
+      // An elevated deck overhead: a car at ground level below it belongs to the street, not the deck.
+      if (level - terr > 1.3 && onFlat) continue;
       const half = Math.max(e.wr ?? 6, e.wl ?? 6);
-      if (Math.abs(near.side) > half + 4) continue;
+      // Only a car that just drifted past the deck edge is walled back in; a parallel street metres
+      // away from the bridge must not be teleported onto it.
+      if (Math.abs(near.side) > half + 2.5) continue;
+      if (onFlat && flat?.edge && flat.dist + 0.4 < Math.abs(near.side) && Math.abs(flat.side) <= Math.max(flat.edge.wr ?? 0, flat.edge.wl ?? 0) + 0.5) continue;
+      // Another road at this height is closer to the car (ramp junction, surface street over a tunnel).
+      if (road && road.edge !== e && Math.abs(y0 - road.level) < 1.2 && Math.abs(road.side) + 0.25 < Math.abs(near.side)) continue;
       const score = dy * 2 + Math.abs(near.side) / Math.max(1, half);
       if (score < bestScore) { bestScore = score; best = near; }
     }
@@ -680,12 +1000,41 @@ export class SanFranciscoCity implements CityWorld {
   }
 
   /** Collides the car with the bridge guard rails and posts from the bridges feature. */
-  private collideGuard(p: { x: number; z: number }, radius: number, y0: number, out: { nx: number; nz: number }): boolean {
+  private collideGuard(
+    p: { x: number; z: number },
+    radius: number,
+    y0: number,
+    out: { nx: number; nz: number },
+    y1 = y0 + 1.0
+  ): boolean {
     const guard = this.guard;
     if (!guard) return false;
     const R = guard.R, P = guard.P;
     const cx = Math.floor(p.x / 8), cz = Math.floor(p.z / 8);
     let nx = 0, nz = 0, hit = false;
+    // Rails whose base sits on a deck above this car (a bridge over a street) or that run straight
+    // across a carriageway (ramp / tunnel portal end rails) must not wall in a car on the road.
+    const clearOfCarriageway = (px: number, pz: number, h: number): boolean => {
+      try {
+        const seen = new Set<SfEdge>();
+        // Check a few nearest roads: the one under the rail contact is not always the first hit
+        // (parallel ramps/bridges can sit at other heights nearby).
+        for (let k = 0; k < 4; k++) {
+          const near = this.graph.nearest(px, pz, 20, (e) => !seen.has(e) && e.cls !== 'pedestrian' && (e.lanes ?? 0) > 0);
+          if (!near || !near.edge) break;
+          seen.add(near.edge);
+          const e = near.edge;
+          const elevated = !!(e.bridge || e.__aeroDeck || e.ys || e.ya !== 0 || e.yb !== 0);
+          const lvl = elevated ? (this.graph.level ? this.graph.level(e, near.s) : h) : this.world.ground(px, pz, -1e9).y;
+          if (Math.abs(h - lvl) > 2.2) continue;
+          const w = near.side > 0 ? (e.wr ?? 0) : (e.wl ?? 0);
+          if (Math.abs(near.side) <= Math.max(1.2, w - 0.6)) return false;
+        }
+        return true;
+      } catch {
+        return true;
+      }
+    };
     for (let gx = cx - 1; gx <= cx + 1; gx++) {
       for (let gz = cz - 1; gz <= cz + 1; gz++) {
         const key = (gx + 4096) * 8192 + gz + 4096;
@@ -698,10 +1047,12 @@ export class SanFranciscoCity implements CityWorld {
             const l2 = dx * dx + dz * dz || 1;
             const f = Math.min(1, Math.max(0, ((p.x - ax) * dx + (p.z - az) * dz) / l2));
             const gy = R[i + 4] + (R[i + 5] - R[i + 4]) * f;
-            if (y0 > gy + 2.4 || y0 < gy - (R[i + 6] || 0.5) - 1.2) continue;
+            // Vertical overlap with the car body: a rail whose base is above the roof is overhead.
+            if (gy > y1 + 0.3 || y0 > gy + 1.2) continue;
             const px = ax + dx * f, pz = az + dz * f;
             const mx = (ax + R[i + 2]) / 2, mz = (az + R[i + 3]) / 2;
-            if (this.yerbaPortals.some((pt) => Math.hypot(pt.x - mx, pt.z - mz) < 16)) continue;
+            if (this.deckPortals.some((pt) => Math.hypot(pt.x - mx, pt.z - mz) < 16)) continue;
+            if (!clearOfCarriageway(px, pz, gy)) continue;
             const hx = p.x - px, hz = p.z - pz;
             const h = Math.hypot(hx, hz);
             const lim = radius + 0.4;
@@ -719,8 +1070,10 @@ export class SanFranciscoCity implements CityWorld {
           for (const t of posts) {
             const i = t * 5;
             const ux = P[i], uz = P[i + 1], ur = P[i + 2];
-            if (this.yerbaPortals.some((pt) => Math.hypot(pt.x - ux, pt.z - uz) < 16)) continue;
-            if (y0 < P[i + 3] - 2.2 || y0 > P[i + 4] + 0.6) continue;
+            if (this.deckPortals.some((pt) => Math.hypot(pt.x - ux, pt.z - uz) < 16)) continue;
+            // The post must overlap the car body vertically: bridge piers end below their deck.
+            if (P[i + 4] < y0 - 0.1 || P[i + 3] > y1 + 0.1) continue;
+            if (!clearOfCarriageway(ux, uz, Math.min(Math.max(y0, P[i + 3]), P[i + 4]))) continue;
             const hx = p.x - ux, hz = p.z - uz;
             const h = Math.hypot(hx, hz);
             const lim = radius + ur + 0.15;
@@ -744,19 +1097,32 @@ export class SanFranciscoCity implements CityWorld {
   private collideCorridor(p: { x: number; z: number }, radius: number, y0: number, out: { nx: number; nz: number }): boolean {
     const cands = this.corridorNear(p.x, p.z);
     if (!cands.length) return false;
-    // Restrict to the carriageway the car is actually on (closest deck level to the car).
-    let near: SfNearGraph | null = null, bestD = Infinity;
+    // Restrict to the carriageway the car is actually on: nearest deck level, preferring the edge
+    // the car is closest to laterally (overlapping carriageways and ramps sit at similar heights).
+    let near: SfNearGraph | null = null, bestScore = Infinity, bestD = Infinity;
     for (const c of cands) {
       const d = Math.abs(y0 - this.corridorLevel(c));
-      if (d < bestD) { bestD = d; near = c; }
+      if (d > 2.6) continue;
+      const score = d * 2.5 + Math.abs(c.side);
+      if (score < bestScore) { bestScore = score; bestD = d; near = c; }
     }
-    if (!near || bestD > 3.5) return false;
+    if (!near) return false;
     const e = near.edge;
     const half = e.tunnel
       ? Math.max(e.wr ?? 8.8, e.wl ?? 8.8) - 0.4
       : Math.max(e.wr ?? 8.8, e.wl ?? 8.8) + (e.walk ?? 0);
     const lim = Math.max(1.5, half - Math.min(radius * 0.55, 1.0));
     if (Math.abs(near.side) <= lim) return false;
+    // Another road at this height is closer to the car (a crossing street, another ramp, a parallel
+    // carriageway): only clamp when this corridor edge is the one the car is on.
+    const road = this.nearestRoad(p.x, p.z, y0);
+    if (road && road.edge !== e && Math.abs(y0 - road.level) < 1.2 && Math.abs(road.side) + 0.25 < Math.abs(near.side)) return false;
+    // A car on the hill above a tunnel (or on another ramp) is not in this bore.
+    try {
+      const terr = this.world.ground(p.x, p.z, -1e9).y;
+      if (terr > this.corridorLevel(near) + 1.2 && Math.abs(y0 - terr) + 0.25 < bestD) return false;
+    } catch { /* ignore */ }
+    if (Math.abs(near.side) > half + 2.5) return false;
     const sign = Math.sign(near.side) || 1;
     const l = Math.hypot(near.dx, near.dz) || 1;
     const nx = -near.dz / l, nz = near.dx / l; // points toward +side

@@ -3,8 +3,8 @@
 ## Current goal: real Toronto model from GitHub, verified mirrors, quality bar, 2D loader
 
 ### Done (2026-12-25)
-- [x] Toronto is built from https://github.com/hhaidar/toronto-simulator (commit `473a7c48…`, `scripts/build-toronto-site.mjs`) into `public/toronto/` (1,749 files, 304 MB); old local `toronto-city.bin` model and generator removed
-- [x] One upstream patch only: `src/app/player.ts` fly-mode camera follows `window.__extCam` (`scripts/toronto-simulator-extcam.patch`); game camera sync, loading progress from `__sim.state.{loading,loadingLabel}`, district names from `__sim.state` (`SHERATON CENTRE — QUEEN ST W`), minimap from `world.streets.edges`
+- [x] Toronto is built from https://github.com/hhaidar/toronto-simulator (commit `f0db0261…`, `scripts/build-toronto-site.mjs`) into `public/toronto/` (1,749 files, 301.5 MB); old local `toronto-city.bin` model and generator removed
+- [x] Two upstream hooks (`scripts/toronto-simulator-extcam.patch`): `src/app/player.ts` fly-mode camera follows `window.__extCam`; `src/main.ts` sets `window.__torBoot = sim` while loading so the loader shows real `state.{loading,loadingLabel}` progress (300 s limit for cold 300 MB + WebGPU loads); district names from `__sim.state` (`SHERATON CENTRE — QUEEN ST W`), minimap from `world.streets.edges`; rebuilt main `f/main.3412b5aa.js`
 - [x] City-only mode (`TorontoCity.disableNpcs()`): peds/vehicles 573/327 → 0/0, draws 824 → 579; verified in-game on Queen St W at City Hall
 - [x] Quality settings bar (Auto default / Performance / Balanced / Ultra) in HUD + city picker, persisted in `localStorage` (`aero.quality`), live per engine (`src/quality.ts`): car DPR, BikeNYC `quality.ratio` + resize, RideAroundSF `scoot.ctx.governor.pick/burn`, Toronto `sim.setQuality` — all four verified live in headless Chrome
 - [x] Loading screen redesigned: evergreen 2D SVG/CSS blueprint supercar stage (scanner, wheels, speed lines, road dashes), city name, status, shimmer progress bar, error card; no WebGL
@@ -12,6 +12,7 @@
 - [x] Live SF drift noted: live site now serves `assets/index-XewMsw2v.js` vs mirrored Dec-23 `index-CO8NRnMx.js`; direct access blocked by ISP at check time, mirror not re-downloaded
 - [x] `docs/toronto-simulator-reference.md`: NPCs, pedestrians, cars/streetcars, weather, time of day, seasons, audio, quality, known limits; attribution "Based on Toronto by Houssam Haidar" added to picker/README; `vercel.json` immutable caching
 - [x] `tsc --noEmit` + `vite build` pass; in-game screenshots: Toronto, San Francisco, Manhattan, loading screen, picker
+- [x] SF every-street audit + fixes (`src/world/SanFranciscoCity.ts`, `docs/mirror-verification.md`): 277 blocks / 22,836 edges / 554,859 samples — collisions 588 → 10 (4 non-drivable busway tunnel interiors, 5 toll-plaza guard nudges ≤0.41 m, 1 6-cm wall nudge), bridge-height mismatches 9 → 1; tunnel decks + bore shells for Stockton/Broadway/Geary/Presidio/MacArthur/San Jose Ave; guard rail / corridor ownership / parked-car & seam colliders / low parallel deck ground ownership fixed; all four tunnels driven full throttle, hull 100 on TUNNEL ground
 
 ### Follow-ups
 - [ ] Re-mirror SF from the current live build when network access allows (compare `world/index.json`)

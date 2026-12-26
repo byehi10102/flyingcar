@@ -8,11 +8,12 @@
  *   node scripts/build-toronto-site.mjs <path-to-toronto-simulator-checkout>
  *   (or set TORONTO_SIMULATOR_DIR)
  *
- * Needs Bun (https://bun.sh) on PATH. The only change made to the upstream source is the
- * camera hook in src/app/player.ts (scripts/toronto-simulator-extcam.patch): when
- * window.__extCam is set, fly mode uses this game's chase camera. Everything else in
- * public/toronto is the unmodified production build of that repository, including its
- * data, textures, workers and licence files.
+ * Needs Bun (https://bun.sh) on PATH. The only changes made to the upstream source are two small
+ * hooks (scripts/toronto-simulator-extcam.patch): the camera hook in src/app/player.ts (when
+ * window.__extCam is set, fly mode uses this game's chase camera) and `window.__torBoot = sim`
+ * in src/main.ts so the game's loading screen can show the engine's real loading progress.
+ * Everything else in public/toronto is the unmodified production build of that repository,
+ * including its data, textures, workers and licence files.
  */
 import { existsSync, rmSync, cpSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -51,6 +52,20 @@ if (!player.includes('__extCam')) {
   }
   writeFileSync(playerPath, player.replace(before, after));
   console.log('patched src/app/player.ts (__extCam camera hook)');
+}
+
+// 1b. Progress hook: expose the simulator while it loads so the loader can read its progress.
+const mainPath = join(src, 'src', 'main.ts');
+let mainSrc = readFileSync(mainPath, 'utf8');
+if (!mainSrc.includes('__torBoot')) {
+  const re = /^([ \t]*const canvas = .*?sim = new Simulation\([^\n]*\n)/m;
+  if (!re.test(mainSrc)) {
+    console.error('src/main.ts changed upstream: add the __torBoot progress hook by hand, then rerun.');
+    process.exit(1);
+  }
+  mainSrc = mainSrc.replace(re, (line) => line + "  // AERO-V12 patch: the host game reads loading progress from this object.\n  (window as unknown as { __torBoot?: unknown }).__torBoot = sim;\n");
+  writeFileSync(mainPath, mainSrc);
+  console.log('patched src/main.ts (__torBoot progress hook)');
 }
 
 // 2. Build the site with Bun.

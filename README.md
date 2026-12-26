@@ -107,8 +107,12 @@ collider remains solid so the car crashes into anything. The SF minimap is gener
 graph and terrain heightmap; district names come from its graph (`NOB HILL — CALIFORNIA STREET`). Spawn is
 on California Street at Nob Hill. Streaming is kept ahead of the car: a wider detailed radius (420 m near /
 1,380 m mid), ahead-of-camera tile prefetch based on velocity, and the loader waits for the wider spawn
-area to settle before clearing. The mirror's completeness (2,254/2,254 tiles), REA inspection
-and quality hook are documented in `docs/mirror-verification.md`.
+area to settle before clearing. Tunnels (Stockton, Broadway, Geary, Presidio Parkway, …) have deck
+profiles between their portal heights, an in-game concrete bore shell, and portals that follow the
+loaded terrain; bridge/tunnel guard rails, corridor walls and parked-car/tile-seam colliders no
+longer block or teleport the car, and low parallel decks no longer lift a car off the street beside
+them. The mirror's completeness (2,254/2,254 tiles), REA inspection, quality hook and the
+every-street audit are documented in `docs/mirror-verification.md`.
 
 ### Toronto
 Toronto is the **actual Toronto city model** from
@@ -116,10 +120,10 @@ Toronto is the **actual Toronto city model** from
 `public/toronto/` by `node scripts/build-toronto-site.mjs <checkout>` (pinned commit in
 `scripts/toronto-simulator-pin.txt`). The upstream WebGPU engine (PlayCanvas + WGSL compute
 shaders, 12,400 real buildings, landmarks, streets, trees, street furniture, weather, time of
-day and seasons) runs in the embedded iframe beneath the supercar canvas. The only change to
-the upstream source is a five-line camera hook in `src/app/player.ts`
-(`scripts/toronto-simulator-extcam.patch`): fly mode follows `window.__extCam`, which our chase
-camera updates every frame.
+day and seasons) runs in the embedded iframe beneath the supercar canvas. Two small hooks are
+added to the upstream source (`scripts/toronto-simulator-extcam.patch`): fly mode follows
+`window.__extCam`, which our chase camera updates every frame, and `window.__torBoot = sim`
+exposes the simulator while it loads so our loading screen shows the engine's real progress.
 
 `src/world/TorontoCity.ts` drives the game from the running engine: physics queries its collider
 (`kindAt`, `ground`, `move`), building footprints provide roofs and vehicle collision, district
@@ -175,7 +179,7 @@ wings, keep the descent gentle, and touch down under ~185 MPH.
 - `src/world/TorontoCity.ts` — Toronto simulator provider (physics, minimap, engine host)
 - `src/quality.ts`, `src/components/SettingsBar.tsx` — global quality setting + UI and per-engine hooks
 - `scripts/build-toronto-site.mjs` — rebuilds `public/toronto/` from a toronto-simulator checkout
-- `scripts/toronto-simulator-extcam.patch`, `scripts/toronto-simulator-pin.txt` — the one upstream patch + commit pin
+- `scripts/toronto-simulator-extcam.patch`, `scripts/toronto-simulator-pin.txt` - the upstream source hooks + commit pin
 - `docs/toronto-simulator-reference.md` — guide to NPCs, pedestrians, cars, weather, time of day and seasons
 - `docs/mirror-verification.md` — mirror completeness, REA inspection and in-game checks for all cities
 - `docs/toronto-rea-findings.md` — earlier REA notes on the site's weather/time/NPC logic

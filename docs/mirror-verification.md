@@ -7,7 +7,7 @@ physics and minimap stay in this repo):
 | --- | --- | --- | --- |
 | Manhattan | BikeNYC (bikenyc.netlify.app) | `public/bikenyc/` + `public/models/…` | 97 MB |
 | San Francisco | RideAroundSF (ridearoundsf.com) | `public/sf/` | 124 MB |
-| Toronto | toronto-simulator built from GitHub | `public/toronto/` | 304 MB |
+| Toronto | toronto-simulator built from GitHub | `public/toronto/` | 302 MB |
 
 Each iframe is same-origin, drawn beneath a transparent Three.js canvas (`App.tsx`), and receives
 the camera pose through a small hook (`__extCam`; SF uses its public `scoot.ctx.cameraman`).
@@ -59,16 +59,69 @@ Nothing is downloaded from the original sites at runtime.
   re-mirror when the network allows. Tiles are addressed by grid coordinate
   (`world/tiles/<i>_<j>.bin`), so compare `world/index.json` after a re-mirror.
 
+### San Francisco — street audit and fixes (2026-12-25)
+
+An in-page harness drove the game's physics over every sample of every drivable SF graph edge
+(277 blocks, 22,836 edges, 554,859 samples) and checked `resolveVehicle` pushes, ground vs model
+height on bridges, steep steps, water on roads and tunnel decks. First full pass: 588 collision
+samples, 9 bridge-height mismatches, tunnels with no model deck under the hills. After the fixes
+in `src/world/SanFranciscoCity.ts`:
+
+- Every drivable tunnel chain (Stockton, Broadway, Geary, Presidio Parkway, MacArthur, San Jose
+  Ave, …) gets a deck profile between its portal road heights (`fixTunnels`/`applyTunnelChain`),
+  refreshed from LOD-0 terrain as portal tiles stream in (`refreshTunnelDecks`); chains that only
+  surface in unmodeled water or dead-end on themselves are left alone. Tunnel edges are not
+  flagged `bridge` — a private corridor layer (`corridorNear`/`corridorDeckAt`/`corridorLevel`)
+  owns them so shallow decks never fight the surface streets above. A concrete bore shell with
+  ceiling, side walls and a dim light strip is drawn in-game only while inside (`buildTunnelOverlay`).
+- Bridge/tunnel guard-rail posts and rails are skipped when they sit above the car, across a
+  carriageway, or at a tunnel portal; corridor/bridge clamping only applies to the edge the car
+  is actually on (nearest-road ownership, terrain guard, vertical tolerance, no beyond-end picks).
+- Tile `near` colliders are sanitized when loaded: baked parked-car capsules are disabled and
+  building-wall capsules that run through a carriageway at a tile seam are dropped.
+- `groundAt` no longer lets the site's deck preference lift a surface car onto a low parallel
+  deck (20th Street viaduct, Treasure Island ramps): a deck pick outside its own carriageway with
+  a nearer surface road returns that road instead.
+- Building roofs above a tunnel bore are no longer landable (`roofAt`/`inside` guard).
+
+Re-audit: 10 collision samples (4 inside non-drivable busway tunnels, 5 toll-plaza guard nudges
+of 0.05–0.41 m at the Golden Gate Bridge/Presidio, 1 6-cm wall nudge on California Street), 1
+bridge-height mismatch (3rd Street, 1.26 m), water-on-road samples unchanged (unmodeled Daly
+City/Marin).
+Drive-through check (full throttle from the portal approach): Stockton both directions, Broadway
+both directions, Geary and Presidio Parkway keep hull 100 and TUNNEL ground through the bores.
+
+Known limit: a tunnel's portal height before its nearby LOD-0 tile has streamed in comes from the
+coarse far heightmap (off by up to ~7 m at Broadway/Presidio). Normal driving prefetches tiles
+ahead so this settles before arrival; teleporting straight into a portal while the tile is still
+coarse can put the car on the hill above the bore until the tile refines.
+
 ## Toronto — built from hhaidar/toronto-simulator
 
-- Built from upstream commit `473a7c48f667218ecf96937d62ced18e2529701c` with one camera hook
-  (`src/app/player.ts`, `scripts/toronto-simulator-extcam.patch`); see
-  `docs/toronto-simulator-reference.md`. 1,749 files, 304 MB; the build is lazy-loaded the same
-  way as on toronto.formandelement.com (hashed `f/…` files).
-- In-game check: loads the real WebGPU city (spawn Queen St W beside Old City Hall), HUD
-  `SHERATON CENTRE — QUEEN ST W`, zero missing files. Before disabling NPCs the engine reported
-  573 people / 327 vehicles / 2.81 M triangles / 824 draws; city-only: 0 / 0 / 2.55 M / 579 draws.
-  Load time was 33–37 s warm and ~59 s through the dev server on this machine.
+- Built from upstream commit `f0db0261365f6f22b5fa933a2c11a40fd5dde26f` (latest master on
+  2026-12-25; adds the smaller worker-built landmarks, level shop signs / Exhibition Place
+  streets, faster load and versioned-file waiting) with two small hooks (`src/app/player.ts`
+  camera `__extCam`, `src/main.ts` `__torBoot = sim` for loading progress;
+  `scripts/toronto-simulator-extcam.patch`); see `docs/toronto-simulator-reference.md`.
+  1,749 files, 301.5 MB; the build is lazy-loaded the same way as on toronto.formandelement.com
+  (hashed `f/…` files; main bundle `f/main.3412b5aa.js`, 5.64 MB).
+- Visual parity with the website: the rebuilt local site and live
+  `https://toronto.formandelement.com/?ui=0&place=cityhall&weather=clear&season=summer&hour=15&clock=0`
+  were captured side by side (`tor-cmp-local.png` / `tor-cmp-live.png`, 1280×720, headless
+  Chrome, same GPU): same City Hall towers, TORONTO sign, pool reflections, trees, benches and
+  people in the same places. The live build (`f/main.c9f080e2.js`) is produced in the site's
+  own environment (its packed data hashes differ from a fresh Bun build of `f0db026`, and our
+  main hash differs by the camera hook plus Bun version), so hashes are not comparable; the
+  rendered model is. In-game the city is the same build inside the game's iframe (city-only
+  mode hides people/vehicles), with the same auto quality ladder as the website.
+- In-game check (rebuilt build `f/main.3412b5aa.js`): loads the real WebGPU city (spawn Queen St W
+  beside Old City Hall), HUD `SHERATON CENTRE — QUEEN ST W`, city-only 0 people / 0 vehicles /
+  2.74 M triangles / 662 draws, 44 FPS. The loader reads `sim.state.{loading, loadingLabel}` from
+  `__torBoot` while the engine streams (Reading the map → Raising landmarks → Tracing the light →
+  Hanging the sky → Opening the shops → Switching on the lights → Ready) and allows up to 300 s:
+  a cold load through the Vite dev server took 146 s (the dev server stalled some parallel
+  requests and the engine itself retried them; no file was missing), which the old 120 s limit
+  cut off before the hook existed. Warm loads are ~35–60 s.
 - Quality hook: `sim.setQuality('auto' | 'performance' | 'balanced' | 'ultra')` (the site's own
   presets; verified live switching, render size 520×290 at the performance rung →
   848×476 at ultra).
@@ -85,7 +138,7 @@ Nothing is downloaded from the original sites at runtime.
 - The new **Quality** setting (default Auto) is applied live to all three engines and to the
   game's car renderer; Performance cuts the iframe canvas resolution to ~0.7× and the car canvas
   to 0.75×.
-- Toronto's build is the largest (304 MB) because it ships the full production build of the
+- Toronto's build is the largest (301.5 MB) because it ships the full production build of the
   upstream repo, including its credits/audio/assets. Trim `public/toronto/f/audio/` (9.8 MB) or
   `f/assets/loading/` (loading film, ~4 MB) in `scripts/build-toronto-site.mjs` if repository
   size matters; audio is muted in city-only mode, but leave it if you plan to re-enable sound.
