@@ -23,6 +23,10 @@ export class ManhattanCity implements CityWorld {
   public readonly inner: World;
   public readonly spawn: { x: number; y: number; z: number; heading: number };
   public readonly minimap: MinimapData;
+  /** Raw data handles for the dev-only City Auditor (`?audit=1`). */
+  public auditData() {
+    return { w: this.w, net: this.inner.net, obstacles: this.obstacles };
+  }
   private readonly embedded = siteCityEnabled();
   private obstacles: SiteObstacles | null = null;
   private shoreCell: [number, number, { water: boolean; y: number } | null] | null = null;

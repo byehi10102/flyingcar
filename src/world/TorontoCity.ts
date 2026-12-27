@@ -110,6 +110,10 @@ export class TorontoCity implements CityWorld {
   public readonly spawn: { x: number; y: number; z: number; heading: number };
   public readonly minimap: MinimapData;
   public readonly waterY = 0;
+  /** Raw model handles for the dev-only City Auditor (`?audit=1`). */
+  public auditData() {
+    return { sim: this.sim, world: this.world, buildings: this.buildings };
+  }
   private readonly sim: TorSim;
   private readonly world: TorWorld;
   private readonly collider: TorCollider;

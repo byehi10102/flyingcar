@@ -46,9 +46,14 @@ Nothing is downloaded from the original sites at runtime.
   - the 67 `*.s.webp` small texture variants (6.2 MB) the site requests only in its low/slim
     phone mode are present (they were missing until 2026-12-26 and broke the phone low tier);
   - the only binary edits are the mirror wrapper (`public/sf/index.html`), the earlier
-    Stockton St/2688,-2253 smoothing in `world/tiles/10_-9.bin`, and the street/sidewalk
+    Stockton St/2688,-2253 smoothing in `world/tiles/10_-9.bin`, the street/sidewalk
     cross-section flattening applied to 1,966 tile height grids on 2026-12-26
-    (`scripts/flatten-sf-streets.mjs`, see the street flatness section below).
+    (`scripts/flatten-sf-streets.mjs`), and the pass-2 fixes of 2026-12-27
+    (`scripts/fix-sf-city-pass2.mjs`: longitudinal crest smoothing, 52 buildings removed
+    from under elevated decks, 13,271 carriageway props moved to kerbs, 770 freeway lamp
+    masts hidden in `freeway/freeway.bin`), plus the auditor index
+    `public/sf/audit-city.bin` (13.9 MB, built from those tiles by
+    `scripts/build-sf-audit-pack.mjs`; loaded only in `?audit=1` mode).
 - **Phones/tablets**: `SF_FRAME_PATH` no longer pins `q=high`; the site's own governor picks `low`
   + its memory-slim mode on phones (and its measured tier on desktop), and our Quality bar still
   overrides it live. The wrapper keeps a lighter streaming band on handhelds (near 140 m / mid
@@ -141,6 +146,26 @@ matches the checked-in tiles byte-for-byte; 2,254 tiles still present, 80 MB).
 - Regression: `tests/sf-streets.test.mjs` (flatness of eight previously-broken hillside tiles +
   height seam overlap), `tests/sf-city.test.mjs`; host/upstream TypeScript and production build
   unchanged.
+
+### San Francisco — pass 2 + hidden City Auditor (2026-12-27)
+
+- `scripts/fix-sf-city-pass2.mjs` rebuilds street centreline profiles (2 m DEM samples,
+  Gaussian sigma 6 m) and re-projects the carriageway + sidewalk band, preserving tile overlap
+  strips and pass-1 junction banks. Also zeroes 52 buildings that intersect elevated decks
+  (e.g. `14_-6:66` under Route 80 at Stillman St), moves 13,271 `p_pos` props out of
+  carriageways onto kerbs (tile codec roundtrip-verified), and hides 770 freeway lamp masts
+  that stood in/under bridge decks (`lk` bit in `freeway.bin`, including the Bristol Court
+  pole at `6461,-4548.9`).
+- `SanFranciscoCity`: busway tunnels (Transbay) now get decks in `fixTunnels`, portal heights
+  prefer elevated external ramps, portal nodes take exact ramp heights; `groundAt` is level
+  aware (deck snap-up cap 0.75 m, highest deck below the car); the tunnel interior shell is
+  gated on the chase camera being inside the bore.
+- `?audit=1` (hidden, lazily imported) adds the City Auditor: static whole-city detectors
+  (road bumps/graph/props/intersections/collision coverage/multi-level stacks), centreline
+  probes, autopilot physics probe drives, live telemetry, B-key mark, IndexedDB persistence,
+  report UI, export/import and `window.__audit`; normal URLs load none of it. See
+  `docs/city-auditor.md` for the API, detectors, seed-case status and measured counts.
+- New tests: `tests/city-auditor.test.mjs` (detector unit checks + access gate).
 
 ## Toronto — built from hhaidar/toronto-simulator
 

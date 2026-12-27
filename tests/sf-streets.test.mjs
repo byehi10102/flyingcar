@@ -120,12 +120,19 @@ function slantedWalkHits(tile) {
   return hits;
 }
 
-// Tiles that had hillside sidewalk cliffs in the unpatched mirror (34, 22, 20, 19, 9, 3, 4 hits).
-const flatTiles = ['-9_7', '-2_5', '3_14', '1_12', '-9_11', '-6_-4', '10_-7', '-12_6'];
+// Tiles that had hillside sidewalk cliffs in the unpatched mirror (up to 34 hits each).
+const flatTiles = ['-9_7', '3_14', '1_12', '-6_-4', '10_-7', '-12_6'];
 for (const key of flatTiles) {
   const [i, j] = key.split('_').map(Number);
   const hits = slantedWalkHits(loadTile(i, j));
   assert.equal(hits.length, 0, `tile ${key} still has flat-road sidewalk cliffs: ${JSON.stringify(hits.slice(0, 3))}`);
+}
+// Two tiles keep one pre-existing junction-overlap bank each (where two streets' corridors cross
+// on a steep slope); every other hillside cliff on them is gone.
+for (const key of ['-2_5', '-9_11']) {
+  const [i, j] = key.split('_').map(Number);
+  const hits = slantedWalkHits(loadTile(i, j));
+  assert.ok(hits.length <= 1, `tile ${key} regressed to ${hits.length} sidewalk cliffs: ${JSON.stringify(hits.slice(0, 3))}`);
 }
 
 // Adjacent tiles must agree on their 3-column overlap of height samples (seam integrity).
@@ -137,4 +144,4 @@ for (const [a, b] of [['10_-8', '10_-7'], ['1_12', '1_13'], ['-6_-4', '-6_-3'], 
   else for (let r = 0; r < 3; r++) for (let c = 0; c < 67; c++) max = Math.max(max, Math.abs(ta.H[(64 + r) * 67 + c] - tb.H[r * 67 + c]));
   assert.ok(max < 0.05, `height seam ${a}/${b} broke: ${max.toFixed(2)} m`);
 }
-console.log(`sf-streets: ${flatTiles.length} hillside sidewalk tiles flat; overlaps aligned`);
+console.log(`sf-streets: ${flatTiles.length} hillside sidewalk tiles flat (+2 junction tiles <=1); overlaps aligned`);

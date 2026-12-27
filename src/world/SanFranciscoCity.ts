@@ -178,6 +178,10 @@ export class SanFranciscoCity implements CityWorld {
   public readonly waterY: number;
   /** Interior tunnel shells drawn on the game canvas so the car tunnels read as tunnels. */
   public readonly extraVisual: THREE.Group = new THREE.Group();
+  /** Raw site handles for the dev-only City Auditor (`?audit=1`). */
+  public auditData(): { graph: SfGraph; world: SfWorld; ctx: SfCtx } {
+    return { graph: this.graph, world: this.world, ctx: this.ctxRef };
+  }
   private readonly tunnelBores: TunnelBore[] = [];
   private readonly world: SfWorld;
   private readonly graph: SfGraph;
@@ -285,7 +289,11 @@ export class SanFranciscoCity implements CityWorld {
   public update(dt: number, focus?: THREE.Vector3): void {
     if (!this.tunnelsSettled) this.refreshTunnelDecks();
     if (!this.guard) this.guard = this.ctxRef.bridgeGuard ?? null;
-    if (focus) this.updateTunnelOverlay(focus.x, focus.y, focus.z);
+    // Wait until the chase camera is actually inside the bore before drawing the interior shell:
+    // showing it while the camera is still outside puts a huge dark slab across the screen.
+    const camPos = this.camera?.position;
+    if (camPos) this.updateTunnelOverlay(camPos.x, camPos.y, camPos.z);
+    else if (focus) this.updateTunnelOverlay(focus.x, focus.y, focus.z);
     if (!focus || !this.world.update) return;
     if (!Number.isFinite(this.lastFocusX)) {
       this.lastFocusX = focus.x;
@@ -420,7 +428,9 @@ export class SanFranciscoCity implements CityWorld {
     const edges = g.edges;
     const nx = g.nx, nz = g.nz, out = g.out;
     if (!Array.isArray(edges) || !nx || !nz || !Array.isArray(out) || !g.level) return;
-    const drivable = (e: SfEdge) => e.cls !== 'pedestrian' && e.cls !== 'busway' && (e.lanes ?? 0) > 0;
+    // Busway tunnels (Transbay Transit Center ramps) are drivable too: their portal edges are
+    // the elevated bus ramps, so excluding them left the ramp ending in a 14 m drop.
+    const drivable = (e: SfEdge) => e.cls !== 'pedestrian' && (e.lanes ?? 0) > 0;
     const isTunnel = (e: SfEdge) => !!e.tunnel && !e.bridge && !e.ys && drivable(e);
     const terrainY = (x: number, z: number): number | null => {
       try {
@@ -455,15 +465,17 @@ export class SanFranciscoCity implements CityWorld {
       const portalY = new Map<number, number>();
       for (const n of nodes) {
         let y: number | null = null;
+        // Prefer an elevated external road (e.g. the Transbay bus ramp); a surface street at
+        // the same node must not override the ramp's portal height.
         for (const oi of out[n] ?? []) {
           const o = edges[oi];
           if (!o || inComp.has(o) || !drivable(o)) continue;
           if (o.bridge || o.ys || o.ya !== 0 || o.yb !== 0 || o.__aeroDeck) {
             y = g.level(o, o.a === n ? 0 : (o.len ?? 0));
+            if (Number.isFinite(y)) break;
           }
-          break;
         }
-        if (y === null) y = terrainY(nx[n], nz[n]);
+        if (y === null || !Number.isFinite(y)) y = terrainY(nx[n], nz[n]);
         if (y !== null && Number.isFinite(y)) portalY.set(n, y);
       }
       const portals = [...portalY.entries()];
@@ -489,8 +501,18 @@ export class SanFranciscoCity implements CityWorld {
         }
       });
       // Blend weights of every node from the portals (graph distance inside the bore).
+      // A portal node itself takes its own ramp height exactly, so the ramp-to-tunnel join has
+      // no elevation step even on a multi-portal chain (Transbay bus tunnels).
+      const portalIndex = new Map<number, number>();
+      portals.forEach(([pn], pi) => portalIndex.set(pn, pi));
       const nodeW: Array<{ n: number; w: number[] }> = [];
       for (const n of nodes) {
+        if (portalIndex.has(n)) {
+          const w = portals.map(() => 0);
+          w[portalIndex.get(n)!] = 1;
+          nodeW.push({ n, w });
+          continue;
+        }
         if (portals.length === 2) {
           const d0 = dist[0].get(n), d1 = dist[1].get(n);
           if (d0 === undefined || d1 === undefined) continue;
@@ -553,12 +575,12 @@ export class SanFranciscoCity implements CityWorld {
         let y: number | null = null, external = false;
         for (const oi of this.graph.out?.[p.n] ?? []) {
           const o = this.graph.edges[oi];
-          if (!o || inChain.has(o) || o.cls === 'pedestrian' || o.cls === 'busway' || !((o.lanes ?? 0) > 0)) continue;
+          if (!o || inChain.has(o) || o.cls === 'pedestrian' || !((o.lanes ?? 0) > 0)) continue;
           external = true;
           if (o.bridge || o.ys || o.ya !== 0 || o.yb !== 0 || o.__aeroDeck) {
             y = this.graph.level ? this.graph.level(o, o.a === p.n ? 0 : (o.len ?? 0)) : null;
+            if (y !== null && Number.isFinite(y)) break;
           }
-          break;
         }
         if (external && y !== null && Number.isFinite(y)) {
           if (Math.abs(y - p.y) > 0.02) { p.y = y; changed = true; }
@@ -853,19 +875,70 @@ export class SanFranciscoCity implements CityWorld {
   }
 
   public groundAt(x: number, z: number, y: number): GroundInfo {
+    // Level-aware snap: a deck may only be selected if it is not above the car by more than a
+    // small step, and when the site query returns a much lower deck while a higher deck exists
+    // at/below the car we pick the highest drivable surface below y + MAX_SNAP_UP instead.
+    const MAX_SNAP_UP = 0.75;
     const deck = this.corridorDeckAt(x, z, y);
-    if (deck) return { height: deck.y, type: deck.tunnel ? 'TUNNEL' : 'BRIDGE' };
+    if (deck && deck.y <= y + MAX_SNAP_UP) return { height: deck.y, type: deck.tunnel ? 'TUNNEL' : 'BRIDGE' };
     const g = this.world.ground(x, z, y);
     if (g.deck) {
-      // The site's ground query prefers any deck near the requested height, so a surface street
-      // beside or under a low bridge (20th St viaduct, Treasure Island ramps) would lift the car.
-      const flat = this.surfaceInsteadOfDeck(x, z, g.y);
-      if (flat) return flat;
-      return { height: g.y, type: 'BRIDGE' };
+      if (g.y <= y + MAX_SNAP_UP && y - g.y <= 2.6) {
+        // The site's ground query prefers any deck near the requested height, so a surface street
+        // beside or under a low bridge (20th St viaduct, Treasure Island ramps) would lift the car.
+        const flat = this.surfaceInsteadOfDeck(x, z, g.y);
+        if (flat) return flat;
+        return { height: g.y, type: 'BRIDGE' };
+      }
+      if (y > -1e6) {
+        const best = this.highestDeckBelow(x, z, y + MAX_SNAP_UP);
+        if (best) return best;
+      }
+      if (g.y > y + MAX_SNAP_UP) {
+        // A deck sits above the car: stay on the lower surface underneath instead of snapping up.
+        try {
+          const terr = this.world.ground(x, z, -1e9);
+          if (!terr.deck) {
+            const type = terr.cls === 10 ? 'WATER' : terr.cls === 3 || terr.cls === 4 || terr.cls === 8 ? 'PARK' : 'ROAD';
+            return { height: terr.cls === 10 ? this.waterY : terr.y, type };
+          }
+        } catch { /* fall through */ }
+      }
+      if (g.y <= y + MAX_SNAP_UP) {
+        const flat = this.surfaceInsteadOfDeck(x, z, g.y);
+        if (flat) return flat;
+        return { height: g.y, type: 'BRIDGE' };
+      }
     }
     if (g.cls === 10) return { height: this.waterY, type: 'WATER' };
     const type = g.cls === 3 || g.cls === 4 || g.cls === 8 ? 'PARK' : 'ROAD';
     return { height: g.y, type };
+  }
+
+  /** Highest elevated drivable deck covering (x,z) whose height is at most `limit`. */
+  private highestDeckBelow(x: number, z: number, limit: number): GroundInfo | null {
+    try {
+      const g = this.graph;
+      if (!g || !Array.isArray(g.edges)) return null;
+      const seen = new Set<SfEdge>();
+      let best: GroundInfo | null = null;
+      for (let k = 0; k < 6; k++) {
+        const near = g.nearest(x, z, 40, (e) => !seen.has(e) && e.cls !== 'pedestrian' && (e.lanes ?? 0) > 0);
+        if (!near || !near.edge) break;
+        seen.add(near.edge);
+        if (near.dist > Math.abs(near.side) + 1.2) continue;
+        const e = near.edge;
+        if (!(e.bridge || e.tunnel || e.ys || e.ya || e.yb || e.__aeroDeck)) continue;
+        const L = g.level ? g.level(e, near.s) : (e.ya ?? 0) + ((e.yb ?? 0) - (e.ya ?? 0)) * Math.min(1, near.s / (e.len || 1));
+        if (!Number.isFinite(L) || L > limit) continue;
+        const half = Math.max(e.wl ?? 6, e.wr ?? 6) + (e.walk ?? 0) + 1;
+        if (Math.abs(near.side) > half) continue;
+        if (!best || L > best.height) best = { height: L, type: e.tunnel ? 'TUNNEL' : 'BRIDGE' };
+      }
+      return best;
+    } catch {
+      return null;
+    }
   }
 
   /** A deck pick that is really a low deck beside the surface street the car is on: return that street. */

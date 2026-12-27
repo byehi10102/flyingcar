@@ -691,6 +691,23 @@ export function App() {
           };
         }
 
+        // Hidden City Auditor: loaded only with ?audit=1; normal play never imports it.
+        if (new URLSearchParams(location.search).get('audit') === '1') {
+          void import('./audit')
+            .then(({ installAudit }) =>
+              installAudit({
+                city: cityId,
+                world: cityWorld,
+                physics,
+                camera,
+                renderer,
+                scene,
+                iframe: siteFrameRef.current,
+              })
+            )
+            .catch((err) => console.error('City Auditor failed:', err));
+        }
+
         // 6. Keyboard Input Listeners
         const input: InputState = {
           w: false,
