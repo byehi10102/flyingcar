@@ -186,14 +186,18 @@ export function auditRoadBumps(site: AuditSite, progress?: (m: string) => void):
     if (n > 4000) continue;
     if (n < 16) continue;
     const ys = new Float32Array(n + 1);
-    let water = 0;
+    let water = 0, coarse = false;
     for (let i = 0; i <= n; i++) {
       const p = pointAlong(e, i);
+      // Terrain outside the streamed detailed tiles falls back to the coarse global heightmap
+      // (tens-of-metres cells, only meant for the far horizon), so a residual sampled there is
+      // an artifact of the fallback, not the road mesh. Only judge detailed tiles.
+      if (site.detailedAt && !site.detailedAt(p.x, p.z)) { coarse = true; break; }
       const g = terrainOf(site, p.x, p.z);
       if (g.type === 'WATER') water++;
       ys[i] = g.height;
     }
-    if (water > n * 0.2) continue;
+    if (coarse || water > n * 0.2) continue;
     // 41 m low-pass (30-50 m window per spec). Edge samples are mirror-extended so the
     // truncated window does not print a fake residual at the start/end of a straight slope.
     const W = 20;
@@ -238,27 +242,48 @@ export function auditRoadBumps(site: AuditSite, progress?: (m: string) => void):
         `Short-wavelength road elevation kink: ${hit.v.toFixed(2)} m residual over a ${hit.fwhm} m span (41 m low-pass). Real hill grade preserved; the crest has a local speed-bump kink.`));
     }
   }
-  // Width variance outliers vs the same street's median (total carriageway width = wl + wr).
+  // Width outliers: a street can legitimately have different widths along its length (dual
+  // carriageways modelled as one-way halves beside full-width edges, multi-lane arterials that
+  // widen), so compare each edge with peers on the SAME street, SAME lane count and SAME
+  // direction first; fall back to street + direction, then the whole street. Only flag an
+  // abrupt step: a wide outlier with no connected same-street continuation at a comparable
+  // width is a mis-tagged junction stub, while a long wide stretch is real road.
   const widthOf = (e: AuditRoad) => e.halfL + e.halfR;
+  const dirOf = (e: AuditRoad) => (e.oneway ? 1 : 0);
   const byName = new Map<string, AuditRoad[]>();
+  const byGroup = new Map<string, AuditRoad[]>();
+  const byNode = new Map<string, AuditRoad[]>();
   for (const e of site.edges) if (e.name && widthOf(e) > 0 && !e.elevated) {
     let l = byName.get(e.name); if (!l) byName.set(e.name, (l = [])); l.push(e);
+    for (const key of [`${e.name}|${e.lanes}|${dirOf(e)}`, `${e.name}|d${dirOf(e)}`, e.name]) {
+      let g = byGroup.get(key); if (!g) byGroup.set(key, (g = [])); g.push(e);
+    }
+    for (const k of [e.nodeA, e.nodeB]) {
+      let n = byNode.get(k); if (!n) byNode.set(k, (n = [])); n.push(e);
+    }
   }
+  const medianOf = (list: AuditRoad[] | undefined, min: number) => {
+    if (!list || list.length < min) return null;
+    const w = list.map(widthOf).sort((a, b) => a - b);
+    return w[w.length >> 1];
+  };
   for (const [name, list] of byName) {
     if (list.length < 4) continue;
-    const widths = list.map(widthOf).sort((a, b) => a - b);
-    const med = widths[widths.length >> 1];
-    if (med < 4) continue;
     for (const e of list) {
+      const med = medianOf(byGroup.get(`${name}|${e.lanes}|${dirOf(e)}`), 4)
+        ?? medianOf(byGroup.get(`${name}|d${dirOf(e)}`), 4)
+        ?? medianOf(byGroup.get(name), 6);
+      if (med === null || med < 4) continue;
       const w = widthOf(e);
       const diff = Math.abs(w - med) / 2;
-      if (diff > Math.max(5, (med / 2) * 0.75)) {
-        const p = pointAlong(e, e.len / 2);
-        out.push(flag(site, 'road-bump', 'width-outlier', diff > 6 ? 'high' : 'medium',
-          p.x, (levelOf(e, e.len / 2) ?? surfaceLevel(site, p.x, p.z)), p.z, Math.atan2(-p.dx, -p.dz), name,
-          { width: +w.toFixed(1), medianWidth: +med.toFixed(1), diff: +diff.toFixed(1), edge: e.id },
-          `Road width outlier on ${name}: ${w.toFixed(1)} m vs street median ${med.toFixed(1)} m.`));
-      }
+      if (!(diff > Math.max(5, (med / 2) * 0.75))) continue;
+      const next = [...(byNode.get(e.nodeA) ?? []), ...(byNode.get(e.nodeB) ?? [])];
+      if (next.some((o) => o !== e && widthOf(o) >= w * 0.7)) continue;
+      const p = pointAlong(e, e.len / 2);
+      out.push(flag(site, 'road-bump', 'width-outlier', diff > 6 ? 'high' : 'medium',
+        p.x, (levelOf(e, e.len / 2) ?? surfaceLevel(site, p.x, p.z)), p.z, Math.atan2(-p.dx, -p.dz), name,
+        { width: +w.toFixed(1), medianWidth: +med.toFixed(1), diff: +diff.toFixed(1), lanes: e.lanes, edge: e.id },
+        `Road width step on ${name}: ${w.toFixed(1)} m (${e.lanes} lane${e.lanes === 1 ? '' : 's'}) with no continuous same-width neighbour vs street peer median ${med.toFixed(1)} m.`));
     }
   }
   return out;
@@ -267,22 +292,31 @@ export function auditRoadBumps(site: AuditSite, progress?: (m: string) => void):
 // ------------------------------------------------------------------ road graph
 export function auditRoadGraph(site: AuditSite): AuditFlag[] {
   const out: AuditFlag[] = [];
-  interface End { e: AuditRoad; end: 'a' | 'b'; x: number; z: number; lvl: number; elevated: boolean; heading: number; }
+  interface End { e: AuditRoad; end: 'a' | 'b'; x: number; z: number; lvl: number; elevated: boolean; heading: number; coarse: boolean; }
   const nodes = new Map<string, End[]>();
   const add = (key: string, v: End) => { let l = nodes.get(key); if (!l) nodes.set(key, (l = [])); l.push(v); };
   for (const e of site.edges) {
     const a0 = pointAlong(e, 0), a1 = pointAlong(e, e.len);
-    const levelAtEnd = (s: number, p: { x: number; z: number }) => levelOf(e, s) ?? surfaceLevel(site, p.x, p.z);
-    add(e.nodeA, { e, end: 'a', x: a0.x, z: a0.z, lvl: levelAtEnd(0, a0), elevated: e.elevated, heading: Math.atan2(-a0.dx, -a0.dz) });
-    add(e.nodeB, { e, end: 'b', x: a1.x, z: a1.z, lvl: levelAtEnd(e.len, a1), elevated: e.elevated, heading: Math.atan2(a1.dx, a1.dz) });
+    const levelAtEnd = (s: number, p: { x: number; z: number }) => {
+      const lv = levelOf(e, s);
+      if (lv !== null) return { lvl: lv, coarse: false };
+      // A surface street's level is its terrain; outside the streamed detailed tiles that query
+      // falls back to the coarse far heightmap, which cannot be compared with a deck height.
+      const coarse = !!(site.detailedAt && !site.detailedAt(p.x, p.z));
+      return { lvl: coarse ? 0 : surfaceLevel(site, p.x, p.z), coarse };
+    };
+    const la = levelAtEnd(0, a0), lb = levelAtEnd(e.len, a1);
+    add(e.nodeA, { e, end: 'a', x: a0.x, z: a0.z, lvl: la.lvl, elevated: e.elevated, heading: Math.atan2(-a0.dx, -a0.dz), coarse: la.coarse });
+    add(e.nodeB, { e, end: 'b', x: a1.x, z: a1.z, lvl: lb.lvl, elevated: e.elevated, heading: Math.atan2(a1.dx, a1.dz), coarse: lb.coarse });
   }
   for (const list of nodes.values()) {
     const deg = list.length;
     if (deg >= 2) {
+      const anyCoarse = list.some((v) => v.coarse);
       let min = list[0], max = list[0];
       for (const v of list) { if (v.lvl < min.lvl) min = v; if (v.lvl > max.lvl) max = v; }
       const diff = max.lvl - min.lvl;
-      if (diff > 0.3) {
+      if (!anyCoarse && diff > 0.3) {
         out.push(flag(site, 'road-graph', 'join-elevation', diff > 3 ? 'high' : 'medium',
           min.x, (min.lvl + max.lvl) / 2, min.z, Math.atan2(-(max.x - min.x), -(max.z - min.z)),
           max.e.name || min.e.name,
@@ -621,8 +655,23 @@ export function auditIntersections(site: AuditSite, roads: SegIndex): AuditFlag[
       }
       const overlapArea = (ox * oz * both) / n;
       if (overlapArea < 25) continue;
-      const smaller = Math.min(ringArea(A), ringArea(B));
+      const areaA = ringArea(A), areaB = ringArea(B);
+      const smaller = Math.min(areaA, areaB);
       if (smaller > 0 && overlapArea < smaller * 0.15) continue;
+      // Only report volumes that actually intersect in 3D: stacked/stepped building tiers that
+      // merely touch vertically (same footprint, disjoint height bands) are one tower.
+      const hA = A.top - A.base, hB = B.top - B.base;
+      const vint = Math.min(A.top, B.top) - Math.max(A.base, B.base);
+      const minH = Math.min(hA, hB);
+      if (vint <= 0.5 || vint < minH * 0.5) continue;
+      // Nested composite buildings: a taller tower tier rising out of a wider podium/annex is
+      // one tiered building, and a much lower wing under a tall volume is a podium, not a
+      // footprint collision.
+      const inner = areaA <= areaB ? A : B, outer = areaA <= areaB ? B : A;
+      if (overlapArea >= smaller * 0.9 && inner.top > outer.top + 1) continue;
+      if (Math.max(hA, hB) > Math.min(hA, hB) * 1.8) continue;
+      // Upper-storey volumes of one high-rise complex share their base and stack.
+      if (Math.abs(A.base - B.base) < 2.5 && Math.min(A.top, B.top) > 50) continue;
       pairs.add(key);
       const x = (bx0 + bx1) / 2, z = (bz0 + bz1) / 2;
       out.push(flag(site, 'intersection', 'building-overlap', 'medium', x, Math.min(A.top, B.top), z, 0, site.edgeName(x, z),

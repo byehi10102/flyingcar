@@ -14,7 +14,7 @@ const compiled = buildSync({
 }).outputFiles[0].text;
 const mod = { exports: {} };
 new Function('require', 'module', 'exports', compiled)(createRequire(import.meta.url), mod, mod.exports);
-const { auditRoadBumps, auditMultiLevel, SegIndex, hashId, pointAlong, nearestOnEdge } = mod.exports;
+const { auditRoadBumps, auditRoadGraph, auditIntersections, auditMultiLevel, SegIndex, hashId, pointAlong, nearestOnEdge } = mod.exports;
 
 function makeRoad(id, pts, half = 5, elevated = false, levelAt = () => null) {
   let len = 0;
@@ -29,12 +29,15 @@ function makeRoad(id, pts, half = 5, elevated = false, levelAt = () => null) {
     nodeA: 'a', nodeB: 'b', levelAt,
   };
 }
-function makeSite({ edges, groundAt, collide = () => false, inside = () => false }) {
+function makeSite({ edges, groundAt, collide = () => false, inside = () => false, buildings = [], detailedAt }) {
   return {
-    city: 'manhattan', edges, buildings: [], props: [], hunting: false,
-    groundAt, inside, collide, edgeName: () => 'TEST STREET',
+    city: 'manhattan', edges, buildings, props: [], hunting: false,
+    groundAt, inside, collide, edgeName: () => 'TEST STREET', detailedAt,
     spawn: { x: 0, y: 0, z: 0, heading: 0 }, note: 'mock',
   };
+}
+function rectBuilding(id, x0, z0, x1, z1, base, top) {
+  return { id, x0, z0, x1, z1, base, top, kind: 5, rings: [Float32Array.from([x0, z0, x1, z0, x1, z1, x0, z1])] };
 }
 
 // Geometry helpers.
@@ -105,6 +108,56 @@ assert.equal(hashId('a', 1), hashId('a', 1));
     groundAt: (_x, _z, y) => ({ height: y <= -100 ? 0 : y > 6 ? 12 : 0, type: y > 6 ? 'BRIDGE' : 'ROAD' }),
   });
   assert.equal(auditMultiLevel(site, new SegIndex([surface, deck])).length, 0, 'level-aware ground query must not be flagged');
+}
+
+// Coarse far heightmap: the same kink is ignored when detailed tiles are not streamed there.
+{
+  const hill = (x) => 40 - 0.0015 * (x - 60) ** 2;
+  const kink = (x) => hill(x) + 0.25 * Math.exp(-(((x - 40) / 1.2) ** 2));
+  const site = makeSite({
+    edges: [makeRoad('kink', [0, 0, 120, 0])],
+    groundAt: (x) => ({ height: kink(x), type: 'ROAD' }),
+    detailedAt: () => false,
+  });
+  assert.equal(auditRoadBumps(site).filter((f) => f.subtype === 'crest-kink').length, 0, 'coarse tiles must not be judged');
+}
+// Width outlier: a wide junction stub with no same-width continuation is flagged; a long wide
+// stretch that continues at its both ends is not.
+{
+  const mk = (id, x, half, nodeA, nodeB, extra = {}) => {
+    const e = makeRoad(id, [x, 0, x + 20, 0], half);
+    return { ...e, nodeA, nodeB, ...extra };
+  };
+  const narrow = [mk('n0', 0, 4.5, 'a', 'b'), mk('n1', 20, 4.5, 'b', 'c'), mk('n2', 40, 4.5, 'c', 'd'), mk('n3', 60, 4.5, 'd', 'e')];
+  const stub = mk('stub', 36, 12.4, 'c', 'x');
+  const flags = auditRoadBumps(makeSite({ edges: [...narrow, stub], groundAt: () => ({ height: 0, type: 'ROAD' }) }));
+  assert.ok(flags.some((f) => f.subtype === 'width-outlier' && f.metrics.edge === 'stub'), 'isolated wide stub should be flagged');
+  const wideA = mk('wa', 0, 11.5, 'a', 'b', { oneway: false, lanes: 2 });
+  const wideB = mk('wb', 20, 11.5, 'b', 'c', { oneway: false, lanes: 2 });
+  const oneWays = [0, 1, 2, 3].map((k) => mk('o' + k, k * 20, 5.2, 'o' + k, 'o' + (k + 1), { oneway: true, lanes: 2 }));
+  const flags2 = auditRoadBumps(makeSite({ edges: [wideA, wideB, ...oneWays], groundAt: () => ({ height: 0, type: 'ROAD' }) }));
+  assert.equal(flags2.filter((f) => f.subtype === 'width-outlier').length, 0, 'dual-carriageway / continuation widths must not be flagged');
+}
+// Join elevation: only judged where detailed tiles give the surface street's real height.
+{
+  const surf = makeRoad('s', [0, 0, 60, 0], 5, false, () => null);
+  const deck = makeRoad('d', [60, 0, 120, 0], 5, true, () => 3);
+  deck.bridge = true;
+  const props = { edges: [surf, deck], groundAt: () => ({ height: 0, type: 'ROAD' }) };
+  assert.ok(auditRoadGraph(makeSite({ ...props, detailedAt: () => true })).some((f) => f.subtype === 'join-elevation'));
+  assert.equal(auditRoadGraph(makeSite({ ...props, detailedAt: () => false })).filter((f) => f.subtype === 'join-elevation').length, 0);
+}
+// Building overlap: coincident volumes are flagged; a tower rising out of a wider podium is one
+// tiered building and a vertically disjoint stacked tier is not an overlap.
+{
+  const edges = [], roads = new SegIndex([]);
+  const g = () => ({ height: 0, type: 'ROAD' });
+  const coincident = [rectBuilding('a', 0, 0, 20, 20, 0, 30), rectBuilding('b', 2, 2, 18, 18, 0, 30)];
+  assert.ok(auditIntersections(makeSite({ edges, buildings: coincident, groundAt: g }), roads).some((f) => f.subtype === 'building-overlap'));
+  const tower = [rectBuilding('podium', 0, 0, 40, 40, 0, 15), rectBuilding('tower', 10, 10, 30, 30, 0, 80)];
+  assert.equal(auditIntersections(makeSite({ edges, buildings: tower, groundAt: g }), roads).filter((f) => f.subtype === 'building-overlap').length, 0, 'podium+tower composite must not be flagged');
+  const tiers = [rectBuilding('t1', 0, 0, 20, 20, 0, 20), rectBuilding('t2', 0, 0, 20, 20, 20, 40)];
+  assert.equal(auditIntersections(makeSite({ edges, buildings: tiers, groundAt: g }), roads).filter((f) => f.subtype === 'building-overlap').length, 0, 'stacked vertical tiers must not be flagged');
 }
 
 // Access control: the auditor module is only imported when ?audit=1, and exposes window.__audit

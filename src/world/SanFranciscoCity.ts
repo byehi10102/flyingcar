@@ -77,6 +77,7 @@ interface SfEdge {
   wr?: number;
   walk?: number;
   lanes?: number;
+  oneway?: boolean;
   ya?: number;
   yb?: number;
   ys?: Float32Array;
@@ -217,6 +218,7 @@ export class SanFranciscoCity implements CityWorld {
       this.world.radius.mid = Math.max(this.world.radius.mid ?? 0, band.mid);
     }
     this.world.wide = band.wide;
+    this.fixRoadWidths();
 
     // The parks/street cars are off, so their baked parked-car colliders must not push the
     // player car around invisibly. Real building walls, trees and street furniture stay.
@@ -233,6 +235,46 @@ export class SanFranciscoCity implements CityWorld {
       heading: -(SF_SPAWN.yawDeg * Math.PI) / 180,
     };
     this.minimap = this.buildMinimap();
+  }
+
+  /**
+   * Junction stubs in the source graph sometimes carry a boulevard-width fallback (two ~12 m
+   * halves) while the street either side is a narrow lane. Narrow those width outliers to the
+   * median of same-street, same-lanes, same-direction peers when no connected same-street edge
+   * continues at that width, so collision corridors and audit tests match the real street.
+   * Same rule as scripts/fix-sf-city-pass2.mjs and the City Auditor width check.
+   */
+  private fixRoadWidths(): void {
+    const list = this.graph.edges;
+    if (!Array.isArray(list)) return;
+    const wOf = (e: SfEdge) => (e.wl ?? 0) + (e.wr ?? 0);
+    const ok = (e: SfEdge) => !!e.name && (e.lanes ?? 0) > 0 && wOf(e) > 0 && !(e.bridge || e.tunnel || e.ys || e.ya || e.yb || e.__aeroDeck);
+    const byGroup = new Map<string, SfEdge[]>(), byNode = new Map<number, SfEdge[]>();
+    for (const e of list) if (ok(e)) {
+      for (const key of [`${e.name}|${e.lanes}|${e.oneway ? 1 : 0}`, `${e.name}|d${e.oneway ? 1 : 0}`, String(e.name)]) {
+        let g = byGroup.get(key); if (!g) byGroup.set(key, (g = [])); g.push(e);
+      }
+      for (const n of [e.a, e.b]) if (n !== undefined) { let l = byNode.get(n); if (!l) byNode.set(n, (l = [])); l.push(e); }
+    }
+    const medianOf = (l: SfEdge[] | undefined, min: number) => {
+      if (!l || l.length < min) return null;
+      const w = l.map(wOf).sort((x, y) => x - y);
+      return w[w.length >> 1];
+    };
+    for (const e of list) {
+      if (!ok(e)) continue;
+      const med = medianOf(byGroup.get(`${e.name}|${e.lanes}|${e.oneway ? 1 : 0}`), 4)
+        ?? medianOf(byGroup.get(`${e.name}|d${e.oneway ? 1 : 0}`), 4)
+        ?? medianOf(byGroup.get(String(e.name)), 6);
+      if (med === null || med < 4) continue;
+      const w = wOf(e), diff = Math.abs(w - med) / 2;
+      if (!(diff > Math.max(5, (med / 2) * 0.75))) continue;
+      const next = [...(byNode.get(e.a as number) ?? []), ...(byNode.get(e.b as number) ?? [])];
+      if (next.some((o) => o !== e && wOf(o) >= w * 0.7)) continue;
+      const s = med / w;
+      e.wl = (e.wl ?? 0) * s;
+      e.wr = (e.wr ?? 0) * s;
+    }
   }
 
   private sanitizeNear(slot: SfSlot | undefined): void {

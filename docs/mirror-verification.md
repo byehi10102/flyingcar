@@ -49,9 +49,7 @@ Nothing is downloaded from the original sites at runtime.
     Stockton St/2688,-2253 smoothing in `world/tiles/10_-9.bin`, the street/sidewalk
     cross-section flattening applied to 1,966 tile height grids on 2026-12-26
     (`scripts/flatten-sf-streets.mjs`), and the pass-2 fixes of 2026-12-27
-    (`scripts/fix-sf-city-pass2.mjs`: longitudinal crest smoothing, 52 buildings removed
-    from under elevated decks, 13,271 carriageway props moved to kerbs, 770 freeway lamp
-    masts hidden in `freeway/freeway.bin`), plus the auditor index
+    (`scripts/fix-sf-city-pass2.mjs`: σ28/35/45 mirror-extended crest smoothing with crossing-level blend and join anchoring, 170 deck + 273 road + 26 overlap buildings removed, 24 width stubs normalised, 447 props + 351 trees moved to kerbs, 276 props hidden, 770 freeway lamp masts hidden in `freeway/freeway.bin`), plus the auditor index
     `public/sf/audit-city.bin` (13.9 MB, built from those tiles by
     `scripts/build-sf-audit-pack.mjs`; loaded only in `?audit=1` mode).
 - **Phones/tablets**: `SF_FRAME_PATH` no longer pins `q=high`; the site's own governor picks `low`
@@ -150,16 +148,17 @@ matches the checked-in tiles byte-for-byte; 2,254 tiles still present, 80 MB).
 ### San Francisco — pass 2 + hidden City Auditor (2026-12-27)
 
 - `scripts/fix-sf-city-pass2.mjs` rebuilds street centreline profiles (2 m DEM samples,
-  Gaussian sigma 6 m) and re-projects the carriageway + sidewalk band, preserving tile overlap
-  strips and pass-1 junction banks. Also zeroes 52 buildings that intersect elevated decks
-  (e.g. `14_-6:66` under Route 80 at Stillman St), moves 13,271 `p_pos` props out of
-  carriageways onto kerbs (tile codec roundtrip-verified), and hides 770 freeway lamp masts
-  that stood in/under bridge decks (`lk` bit in `freeway.bin`, including the Bristol Court
-  pole at `6461,-4548.9`).
-- `SanFranciscoCity`: busway tunnels (Transbay) now get decks in `fixTunnels`, portal heights
-  prefer elevated external ramps, portal nodes take exact ramp heights; `groundAt` is level
-  aware (deck snap-up cap 0.75 m, highest deck below the car); the tunnel interior shell is
-  gated on the chase camera being inside the bore.
+  Gaussian sigma 28 m; 35/45 m for Pine/Stockton/Mason), blends at-grade street crossings to a
+  shared height, anchors surface profiles to elevated deck ends (join pins + 24–90 m ramps),
+  and re-projects the carriageway + sidewalk band with seam-exact overlap strips. Also zeroes
+  170 buildings intersecting elevated decks (e.g. `14_-6:66` under Route 80 at Stillman St),
+  273 buildings intruding carriageways, and 26 overlapping-building boxes; normalises 24
+  junction width stubs; moves 447 `p_pos` props + 351 trees to kerbs (codec roundtrip-verified);
+  hides 276 elevated props and 770 freeway lamp masts (`lk` bit in `freeway.bin`, incl. Bristol
+  Court `6461,-4548.9`); carving skips the outer 12 m of every deck so abutments meet grade.
+- `SanFranciscoCity`: busway tunnels (Transbay) get decks in `fixTunnels`; `groundAt` is level
+  aware (0.3 m snap-up cap + highest deck below the car); `fixRoadWidths()` normalises
+  disconnected width stubs; the tunnel shell is gated on the camera being inside the bore.
 - `?audit=1` (hidden, lazily imported) adds the City Auditor: static whole-city detectors
   (road bumps/graph/props/intersections/collision coverage/multi-level stacks), centreline
   probes, autopilot physics probe drives, live telemetry, B-key mark, IndexedDB persistence,

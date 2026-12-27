@@ -139,11 +139,13 @@ function buildSfSite(
     const levelAt = elevated
       ? (s: number) => (graph.level ? graph.level(e, s) : (e.ya ?? 0) + ((e.yb ?? 0) - (e.ya ?? 0)) * Math.min(1, s / (e.len || 1)))
       : () => null;
-    edges.push(makeRoad(
+    const road = makeRoad(
       `e${e.id}`, e.name || '', e.cls || '', pts, e.at, e.wl ?? 0, e.wr ?? 0, e.walk ?? 0, e.lanes ?? 0,
       !!e.bridge, !!e.tunnel, elevated, levelAt,
       e.a !== undefined ? `n${e.a}` : undefined, e.b !== undefined ? `n${e.b}` : undefined,
-    ));
+    );
+    road.oneway = !!e.oneway;
+    edges.push(road);
   }
   return {
     city: 'sf',

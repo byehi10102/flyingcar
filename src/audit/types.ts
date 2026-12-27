@@ -72,6 +72,7 @@ export interface AuditRoad {
   bridge: boolean;
   tunnel: boolean;
   elevated: boolean;
+  oneway?: boolean;
   nodeA: string;
   nodeB: string;
   levelAt: (s: number) => number | null;
