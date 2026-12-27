@@ -134,42 +134,78 @@ and `scripts/build-sf-audit-pack.mjs`.
    deck-slices-terrain 0.
 9. **Transbay bus tunnels / Stillman / tunnel camera shell** retained from the earlier pass.
 
+## Fix loop 2 — remaining open sets (2026-12-27)
+
+1. **Hairpin crest-kink ripples (66 → 21)** — the residuals were grid aliasing: the 4 m height
+   grid plus bilinear sampling turns curvature at steep switchbacks (crooked Lombard, Jones,
+   Filbert, Clay) into 6–12 m ripples along the centreline. Pass 2 now runs a 5-point spatial
+   anti-alias (0.4 centre + 0.15 per neighbour) on the world-space projected field (seam-exact,
+   skips real cliffs > 1.8 m so terraced hillside streets keep their step), then re-pins join
+   corners. The 21 survivors are 0.12–0.24 m residual on switchbacks whose two legs share one
+   4 m grid cell — below the road-grid resolution.
+2. **dead-end-water (35 → 0)** — `inWorld` tested only an edge midpoint against the far-heightmap
+   box (which is 512 m wider east and 48 m wider south than the tile set) with a ±64 m margin,
+   so regional roads outside the tiles were audited against the site's "no tile = water"
+   fallback. Adapters now take the tile bounds from `ctx.index.tiles` and require the midpoint
+   and both endpoints inside; the detector also skips endpoints outside `inBounds`.
+3. **unreachable (17 → 0)** — same coverage cut (6 out-of-bounds components), plus 14 small
+   drivable islands inside the city that are isolated in the source graph (alley stubs: Belden
+   Place, Hardie Place, Hotaling Place, Spofford/Spring/Gold/Balance/Clarence, unnamed; Fort
+   Mason cluster; Presidio service lanes; Marina fragment). `SanFranciscoCity.pruneIsolatedRoads()`
+   runs a spawn-connected BFS over the tile-bounded drivable graph and demotes components with
+   ≤ 20 nodes to `lanes = 0` (terrain, street mesh and colliders remain; manual driving is
+   unaffected, the graph stops claiming they are routable).
+4. **building-no-hitbox (40 → 0)** — the site builds wall capsules per tile at LOD 0, and a
+   building straddling a tile border keeps its capsules in its own tile's `near` list, which
+   `world.collide` searches across the 3×3 neighbourhood. The audit only checked the probe
+   tile's `near`, so buildings whose source tile had not yet reached LOD 0 looked hitbox-less.
+   `collidable` now requires all nine neighbouring tiles to have `data` + `near` before judging
+   a wall probe.
+5. **prop-overlap (19 → 0)** — source tiles place duplicate street furniture (lamp/hydrant/bench
+   within 0.5 m) in a few downtown spots. Pass 2 now keeps an 8 m grid of already-kept non-tree
+   props across tiles and hides the later prop of any pair closer than 0.5 m via the site's
+   skipped `p_kind = 9` slot (21 hidden).
+6. **Coverage-cut joins** — nodes whose other connection was dropped at the tile boundary are
+   exposed as `isCutNode`; `dead-end-water`, `dangling-elevated` and `heading-mismatch` skip
+   them (dangling-elevated 1 → 0, heading-mismatch 6 → 0).
+
 ## Last measured result (headless Chrome, `?audit=1&city=sf`)
 
-Static: **188 flags**: road-bump 66 (all crest-kink; width-outlier 0); road-graph 62
-(dead-end-water 35, unreachable 17, heading-mismatch 5, deck-mismatch 3, dangling-elevated 2,
-join-elevation 0); collision-coverage 40 (building-no-hitbox on streamed tiles); prop-placement
-20 (prop-overlap 19, prop-through-deck 1). **Zero** flags for: building-overlap, width-outlier,
-join-elevation, building-in-road, building-under-deck, prop-in-road, prop-in-building,
-deck-slices-terrain, multi-level, and the Mason/Pine/Stockton seed crests.
+Static: **25 flags**: road-bump 21 (crest-kink; width-outlier 0); road-graph 3 (deck-mismatch);
+prop-placement 1 (prop-through-deck). **Zero** flags for: dead-end-water, unreachable,
+building-no-hitbox, prop-overlap, join-elevation, building-overlap, width-outlier,
+building-in-road, building-under-deck, prop-in-road, prop-in-building, deck-slices-terrain,
+multi-level, dangling-elevated, heading-mismatch and the Mason/Pine/Stockton seed crests.
 
-Pass-2 stats: profiled 21,193 edges, σ28/35/45 smoothing, 24 width stubs normalised, 229
-join-anchored profiles, 170 deck + 273 road + 26 overlap buildings removed, 447 props + 351
-trees moved, 276 props hidden, 770 masts hidden; tile overlap seams bit-exact.
+Pass-2 stats: profiled 21,863 edges, σ28/35/45 smoothing + crossing blend + σ4 profile
+anti-alias, spatial grid anti-alias, 24 width stubs normalised, 229 join-anchored profiles,
+170 deck + 273 road + 26 overlap buildings removed, 447 props + 351 trees moved, 276 props +
+21 overlapping props hidden, 770 masts hidden; tile overlap seams bit-exact.
 
 ## Seed-case status
 
 | # | Seed | Status |
 | --- | --- | --- |
-| 1 | Crest kinks, Nob Hill (Pine/Stockton/Mason) | **0 flags** on Mason/Pine/Stockton. Other-street crest-kinks 316 → 66 (steep hairpins, grid-cell scale ≤ 0.4 m). |
+| 1 | Crest kinks, Nob Hill (Pine/Stockton/Mason) | **0 flags** on Mason/Pine/Stockton. Other-street crest-kinks 316 → 66 → 21 (hairpin grid scale ≤ 0.24 m). |
 | 2 | House under freeway, Stillman St | Removed; 0 flags within 45 m. |
 | 3 | Tunnel with no road | Transbay bus tunnels get decks; deck-mismatch 3 citywide. |
-| 4 | Bridge ending in a drop | join-elevation 279 → 0 (deck anchors + carve margin + join pins). |
-| 5 | Streets falling off / dead ends | 35 dead-end-water + 17 unreachable clusters; 2 elevated dangling remain. |
-| 6 | Missing hitboxes | 40 buildings in streamed tiles; SF collision exists only for streamed tiles. |
-| 7 | Bumpy / tilted streets generally | Lateral flatten + σ28 longitudinal smoothing + crossing-level blend; 66 hairpin scale kinks remain. |
+| 4 | Bridge ending in a drop | join-elevation 0, dangling-elevated 0. |
+| 5 | Streets falling off / dead ends | dead-end-water 0, unreachable 0 (isolated source-graph alleys demoted from drivable graph). |
+| 6 | Missing hitboxes | building-no-hitbox 0 (3×3 near-tile gate; streamed-tile colliders intact). |
+| 7 | Bumpy / tilted streets generally | Lateral flatten + σ28 smoothing + crossing blend + spatial anti-alias; 21 hairpin ripples remain. |
 | 8 | Yerba Buena multi-level snap | Level-aware ground query + 0.3 m snap cap; multi-level flags 0. |
 | 9 | Deck slicing into road below | Buried decks carved (ends excluded); deck-slices-terrain 0. |
-| 10 | Camera inside tunnel geometry | Shell gated on camera inside bore; autopilot probe reports camera-blocked frames. |
-| 11 | Streetlight in Bristol bridge road | 770 freeway masts hidden; lamp-through-deck 0 (1 prop-through-deck remains). |
+| 10 | Camera inside tunnel geometry | Shell gated on camera inside bore. |
+| 11 | Streetlight in Bristol bridge road | 770 freeway masts hidden; 1 prop-through-deck remains. |
 
 ## Regression tests
 
 - `tests/city-auditor.test.mjs` — smooth hill not flagged; 0.6 m / 3 m bump and 0.25 m kink
   flagged; crest/join ignored on coarse tiles; width stub flagged but dual-carriageway
   continuation not; building overlap flags coincident volumes but not podium+tower or stacked
-  tiers; stacked-level snap-up flagged, level-aware query not; `?audit=1` lazy gate/API surface.
+  tiers; out-of-bounds / cut-node dead ends and fold joins ignored; stacked-level snap-up
+  flagged, level-aware query not; `?audit=1` lazy gate/API surface.
 - `tests/sf-streets.test.mjs` — 6 hillside tiles 0 cliffs, 2 junction tiles ≤1 residual, tile
-  overlaps exact.
+  overlaps exact (incl. after spatial anti-alias; terraced-street cliffs preserved).
 - `tests/sf-city.test.mjs` — 2,254 tiles and all mirrored SF assets present.
 - `tests/sf-loading.test.mjs` — loading timeout/cancellation.

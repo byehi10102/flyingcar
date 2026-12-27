@@ -29,10 +29,10 @@ function makeRoad(id, pts, half = 5, elevated = false, levelAt = () => null) {
     nodeA: 'a', nodeB: 'b', levelAt,
   };
 }
-function makeSite({ edges, groundAt, collide = () => false, inside = () => false, buildings = [], detailedAt }) {
+function makeSite({ edges, groundAt, collide = () => false, inside = () => false, buildings = [], detailedAt, inBounds, isCutNode }) {
   return {
     city: 'manhattan', edges, buildings, props: [], hunting: false,
-    groundAt, inside, collide, edgeName: () => 'TEST STREET', detailedAt,
+    groundAt, inside, collide, edgeName: () => 'TEST STREET', detailedAt, inBounds, isCutNode,
     spawn: { x: 0, y: 0, z: 0, heading: 0 }, note: 'mock',
   };
 }
@@ -146,6 +146,20 @@ assert.equal(hashId('a', 1), hashId('a', 1));
   const props = { edges: [surf, deck], groundAt: () => ({ height: 0, type: 'ROAD' }) };
   assert.ok(auditRoadGraph(makeSite({ ...props, detailedAt: () => true })).some((f) => f.subtype === 'join-elevation'));
   assert.equal(auditRoadGraph(makeSite({ ...props, detailedAt: () => false })).filter((f) => f.subtype === 'join-elevation').length, 0);
+}
+// Outside the modelled tile coverage the site reports water: such road ends are coverage cuts,
+// not dead ends in the bay; shared cut nodes also must not read as fold-back joins.
+{
+  const e = makeRoad('d', [0, 0, 40, 0]);
+  const wet = { edges: [e], groundAt: () => ({ height: 5, type: 'WATER' }) };
+  assert.ok(auditRoadGraph(makeSite(wet)).some((f) => f.subtype === 'dead-end-water'));
+  assert.equal(auditRoadGraph(makeSite({ ...wet, inBounds: () => false })).filter((f) => f.subtype === 'dead-end-water').length, 0);
+  assert.equal(auditRoadGraph(makeSite({ ...wet, isCutNode: () => true })).filter((f) => f.subtype === 'dead-end-water').length, 0);
+  const p = { ...makeRoad('p', [0, 0, 40, 0]), nodeA: 'n1', nodeB: 'n' };
+  const q = { ...makeRoad('q', [40, 0, 0, 4]), nodeA: 'n', nodeB: 'n2' };
+  const fold = { edges: [p, q], groundAt: () => ({ height: 5, type: 'ROAD' }) };
+  assert.ok(auditRoadGraph(makeSite(fold)).some((f) => f.subtype === 'heading-mismatch'));
+  assert.equal(auditRoadGraph(makeSite({ ...fold, isCutNode: () => true })).filter((f) => f.subtype === 'heading-mismatch').length, 0);
 }
 // Building overlap: coincident volumes are flagged; a tower rising out of a wider podium is one
 // tiered building and a vertically disjoint stacked tier is not an overlap.

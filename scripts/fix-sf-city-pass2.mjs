@@ -316,6 +316,28 @@ for (const e of edges) {
     bump(h.B, h.sB, -d / 2);
   }
 }
+// Final grid-scale anti-alias pass: the 4 m height grid + bilinear sampling turns any 6–12 m
+// curvature left in a profile into tiny crest ripples on steep hairpins (crooked Lombard,
+// Jones, Filbert). A sigma-4 m mirror-extended Gaussian removes that band without touching
+// the hills' long grades; join anchors are applied after this, so deck ends stay exact.
+for (const pr of profiles.values()) {
+  const src = pr.ys, n = pr.n;
+  if (n < 3) continue;
+  const out = new Float32Array(n), rr = 3;
+  for (let i = 0; i < n; i++) {
+    let sum = 0, wsum = 0;
+    for (let k = -rr; k <= rr; k++) {
+      const d = k * STEP;
+      const w = Math.exp(-(d * d) / (2 * 4 * 4));
+      const j = i + k;
+      const v = j < 0 ? 2 * src[0] - src[Math.min(n - 1, -j)]
+        : j > n - 1 ? 2 * src[n - 1] - src[Math.max(0, 2 * (n - 1) - j)] : src[j];
+      sum += w * v; wsum += w;
+    }
+    out[i] = sum / wsum;
+  }
+  pr.ys = out;
+}
 // Join anchors: where an at-grade street meets an elevated deck edge, the graph joins them at
 // one node, so the street's terrain must meet the deck's end height there (otherwise the car
 // hits a vertical step and the viaduct looks like a floating stub). Ramp each surface profile
@@ -808,6 +830,8 @@ function findFreeSpot(x, z, near, preferSide) {
 }
 
 // ------------------------------------------------------------------ step 3: rewrite tiles
+const propKeep = new Map(); // 8 m cells of kept street props (non-tree), for overlap dedupe
+let hiddenOverlapProps = 0;
 let tilesWritten = 0, nodes = 0, removedDeckBldg = 0, removedRoadBldg = 0;
 let movedProps = 0, hiddenProps = 0, movedTrees = 0, failedTrees = 0, tilesWithBuildings = 0, tilesWithProps = 0;
 for (const [i, j] of index.tiles) {
@@ -818,46 +842,83 @@ for (const [i, j] of index.tiles) {
   const H = tileH.get(key);
   const Hn = new Float32Array(H);
   const x0 = i * 256, z0 = j * 256;
-
+  // Pure world-space projection (identical result from any tile: it only reads the 32 m street
+  // buckets), so overlap strips and the spatial anti-alias below stay bit-identical at seams.
+  const projPoint = (x, z) => {
+    const list = buckets.get((Math.floor(x / PCELL) + 8192) * 16384 + (Math.floor(z / PCELL) + 8192));
+    if (!list) return null;
+    let sw = 0, sy = 0, seedBest = null;
+    for (const seg of list) {
+      let t = ((x - seg.ax) * seg.dx + (z - seg.az) * seg.dz) / seg.len2;
+      t = t < 0 ? 0 : t > 1 ? 1 : t;
+      const d = Math.hypot(x - (seg.ax + seg.dx * t), z - (seg.az + seg.dz * t));
+      if (d > seg.corridor) continue;
+      const y = profileAt(seg.e, seg.s0 + (seg.s1 - seg.s0) * t);
+      if (y === null) continue;
+      // Tight Gaussian distance kernel (sigma 2.5 m): the street the point is on dominates
+      // its own carriageway (a crossing street 6 m away contributes only ~5%), while the blend
+      // between overlapping corridors stays continuous (no nearest-road cliffs).
+      const w = Math.exp(-(d * d) / (2 * 2.5 * 2.5));
+      sw += w; sy += w * y;
+      const nm = seg.e.name;
+      if (nm === 'Mason Street' || nm === 'Pine Street' || nm === 'Stockton Street') {
+        const side = ((x - seg.ax) * -seg.dz + (z - seg.az) * seg.dx) / seg.len;
+        const half = side >= 0 ? seg.wr : seg.wl;
+        if (!seedBest || d < seedBest.d) seedBest = { d, y, half };
+      }
+    }
+    let y = sw > 0 ? sy / sw : null;
+    // Inside a seed street's own carriageway follow that street's doubly-smoothed profile
+    // exactly (no cross-street blend bump at intersections); the kerb band blends normally.
+    if (seedBest && seedBest.d <= seedBest.half + 0.5) y = seedBest.y;
+    return y;
+  };
   for (let r = 0; r < 67; r++) {
     const z = z0 + (r - 1) * 4;
     for (let c = 0; c < 67; c++) {
-      // Overlap strips are projected too: the value at a shared grid coordinate depends only
-      // on world-space street buckets, so both tiles compute the same height and seams stay
-      // bit-identical while roads crossing a tile boundary no longer inherit an unsmoothed
-      // pass-1 strip (which was a crest kink at every 256 m tile seam).
       const x = x0 + (c - 1) * 4;
-      const list = buckets.get((Math.floor(x / PCELL) + 8192) * 16384 + (Math.floor(z / PCELL) + 8192));
-      if (!list) continue;
-      let sw = 0, sy = 0, seedBest = null;
-      for (const seg of list) {
-        let t = ((x - seg.ax) * seg.dx + (z - seg.az) * seg.dz) / seg.len2;
-        t = t < 0 ? 0 : t > 1 ? 1 : t;
-        const d = Math.hypot(x - (seg.ax + seg.dx * t), z - (seg.az + seg.dz * t));
-        if (d > seg.corridor) continue;
-        const y = profileAt(seg.e, seg.s0 + (seg.s1 - seg.s0) * t);
-        if (y === null) continue;
-        // Tight Gaussian distance kernel (sigma 2.5 m): the street the point is on dominates
-        // its own carriageway (a crossing street 6 m away contributes only ~5%), while the blend
-        // between overlapping corridors stays continuous (no nearest-road cliffs).
-        const w = Math.exp(-(d * d) / (2 * 2.5 * 2.5));
-        sw += w; sy += w * y;
-        const nm = seg.e.name;
-        if (nm === 'Mason Street' || nm === 'Pine Street' || nm === 'Stockton Street') {
-          const side = ((x - seg.ax) * -seg.dz + (z - seg.az) * seg.dx) / seg.len;
-          const half = side >= 0 ? seg.wr : seg.wl;
-          if (!seedBest || d < seedBest.d) seedBest = { d, y, half };
-        }
-      }
-      let y = sw > 0 ? sy / sw : null;
-      // Inside a seed street's own carriageway follow that street's doubly-smoothed profile
-      // exactly (no cross-street blend bump at intersections); the kerb band blends normally.
-      if (seedBest && seedBest.d <= seedBest.half + 0.5) y = seedBest.y;
-      if (y !== null) {
-        const pin = pinAt(x, z, 3.0);
-        if (pin) y = pin.y;
-      }
+      const y = projPoint(x, z);
       if (y !== null && Math.abs(y - Hn[r * 67 + c]) > 0.004) { Hn[r * 67 + c] = y; nodes++; }
+    }
+  }
+  // Spatial anti-alias of the projected field: the 4 m height grid + bilinear sampling turns
+  // road curvature at steep hairpins (crooked Lombard, Jones, Filbert) into 6–12 m ripples along
+  // the centreline. A 5-point (0.4 centre, 0.15 per neighbour) blur of the *projected* field
+  // removes that grid-scale ripple; hills (100 m+) are untouched. Neighbour values use the same
+  // world-space function when they fall outside this tile's 67x67 grid, so seams stay identical.
+  const Hsm = new Float32Array(Hn);
+  for (let r = 0; r < 67; r++) {
+    const z = z0 + (r - 1) * 4;
+    for (let c = 0; c < 67; c++) {
+      const x = x0 + (c - 1) * 4;
+      if (!buckets.get((Math.floor(x / PCELL) + 8192) * 16384 + (Math.floor(z / PCELL) + 8192))) continue;
+      const nbs = [];
+      let skip = false;
+      for (const [dc, dr] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const cc = c + dc, rr = r + dr;
+        let v;
+        if (cc >= 0 && cc < 67 && rr >= 0 && rr < 67) v = Hn[rr * 67 + cc];
+        else {
+          const pv = projPoint(x + dc * 4, z + dr * 4);
+          v = pv !== null ? pv : (hAt(x + dc * 4, z + dr * 4) ?? Hn[r * 67 + c]);
+        }
+        // Never blend across a real cliff (e.g. terraced hillside streets 2-3 m apart).
+        if (Math.abs(v - Hn[r * 67 + c]) > 1.8) { skip = true; break; }
+        nbs.push(v);
+      }
+      if (skip) continue;
+      Hsm[r * 67 + c] = 0.4 * Hn[r * 67 + c] + 0.15 * (nbs[0] + nbs[1] + nbs[2] + nbs[3]);
+    }
+  }
+  // Restore exact deck-end heights at join pins (the anti-alias pass must not pull them).
+  for (const p of joinPins) {
+    if (p.x < x0 - 8 || p.x > x0 + 264 || p.z < z0 - 8 || p.z > z0 + 264) continue;
+    const c0 = Math.round((p.x - x0) / 4) + 1, r0 = Math.round((p.z - z0) / 4) + 1;
+    for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
+      const cc = c0 + dc, rr = r0 + dr;
+      if (cc < 0 || cc > 66 || rr < 0 || rr > 66) continue;
+      const nx = x0 + (cc - 1) * 4, nz = z0 + (rr - 1) * 4;
+      if (Math.hypot(nx - p.x, nz - p.z) <= 3.0) Hsm[rr * 67 + cc] = p.y;
     }
   }
   // Carve terrain under buried bridge decks (all 67x67 samples including overlap strips, so
@@ -883,7 +944,7 @@ for (const [i, j] of index.tiles) {
           const L = levelAt(seg.e, s);
           if (L === null) continue;
           // Only carve where terrain actually reaches the deck (or is buried under it).
-          if (Hn[r * 67 + c] > L - 0.2) { Hn[r * 67 + c] = L - 1.0; carved++; }
+          if (Hsm[r * 67 + c] > L - 0.2) { Hsm[r * 67 + c] = L - 1.0; carved++; }
         }
       }
     }
@@ -893,9 +954,9 @@ for (const [i, j] of index.tiles) {
   const full = decodeBuffer(raw);
   const a = full.arrays;
   const patches = [];
-  if (!Hn.every((v, k) => Math.abs(v - H[k]) < 1e-6)) {
+  if (!Hsm.every((v, k) => Math.abs(v - H[k]) < 1e-6)) {
     const C = new Int32Array(4489);
-    for (let k = 0; k < 4489; k++) C[k] = Math.round(Hn[k] * 100);
+    for (let k = 0; k < 4489; k++) C[k] = Math.round(Hsm[k] * 100);
     const D = new Int16Array(4489);
     for (let r = 0; r < 67; r++) for (let c = 0; c < 67; c++) {
       const prev = c === 0 ? (r === 0 ? 0 : C[(r - 1) * 67]) : C[r * 67 + c - 1];
@@ -1052,6 +1113,25 @@ for (const [i, j] of index.tiles) {
         pPos[k * 2] = lx; pPos[k * 2 + 1] = lz;
         movedProps++; touched = true;
       }
+      // Hide duplicate props closer than 0.5 m to an already-kept prop (within or across
+      // tiles): the site puts overlapping street furniture in a few dozen downtown spots.
+      if (pKind) {
+        const PK = 8;
+        for (let k = 0; k < pPos.length / 2; k++) {
+          if (pKind[k] === 9) continue;
+          const wx = x0 + pPos[k * 2] / 50, wz = z0 + pPos[k * 2 + 1] / 50;
+          const cx = Math.floor(wx / PK), cz = Math.floor(wz / PK);
+          let dup = false;
+          for (let dx = -1; dx <= 1 && !dup; dx++) for (let dz = -1; dz <= 1 && !dup; dz++) {
+            const l = propKeep.get((cx + dx + 4096) * 8192 + (cz + dz + 4096));
+            if (!l) continue;
+            for (const q of l) if (Math.hypot(wx - q[0], wz - q[1]) < 0.5) { dup = true; break; }
+          }
+          if (dup) { pKind[k] = 9; kindChanged = true; hiddenOverlapProps++; touched = true; continue; }
+          const pk = (cx + 4096) * 8192 + (cz + 4096);
+          let l = propKeep.get(pk); if (!l) propKeep.set(pk, (l = [])); l.push([wx, wz]);
+        }
+      }
       if (touched) {
         const [, , , pcodec] = full.header.p_pos;
         const bytes = encodeArray(pPos, 'int16', pcodec || 0);
@@ -1146,5 +1226,5 @@ if (fs.existsSync(fwPath)) {
 console.log(JSON.stringify({
   profiledEdges: profiled, tilesWritten, heightNodes: nodes, normalizedWidths, joinAnchored,
   buildingsIndexed: buildingIndexed, removedDeckBldg, removedRoadBldg, removedOverlapBldg,
-  movedProps, hiddenProps, movedTrees, failedTrees, tilesWithBuildings, tilesWithProps, mastsHidden,
+  movedProps, hiddenProps, hiddenOverlapProps, movedTrees, failedTrees, tilesWithBuildings, tilesWithProps, mastsHidden,
 }));

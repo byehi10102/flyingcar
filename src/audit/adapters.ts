@@ -124,17 +124,42 @@ function buildSfSite(
 ): AuditSite {
   const graph = raw.graph;
   const hills = raw.world?.hills;
-  const inWorld = (x: number, z: number) => !hills || !(hills.w > 0) ||
-    (x >= hills.x0 - 64 && x <= hills.x0 + hills.w * hills.s + 64 && z >= hills.z0 - 64 && z <= hills.z0 + hills.h * hills.s + 64);
+  // The modelled world is the set of terrain tiles in the world index (the far heightmap box
+  // is slightly larger: up to 512 m further east and 48 m further south). Roads outside the
+  // tiles have no terrain: the site reports water there, which is not a road deformity.
+  const tileIdx = raw.ctx?.index?.tiles as Array<[number, number]> | undefined;
+  let bx0 = -Infinity, bx1 = Infinity, bz0 = -Infinity, bz1 = Infinity;
+  if (tileIdx && tileIdx.length) {
+    let iMin = Infinity, iMax = -Infinity, jMin = Infinity, jMax = -Infinity;
+    for (const [i, j] of tileIdx) { iMin = Math.min(iMin, i); iMax = Math.max(iMax, i); jMin = Math.min(jMin, j); jMax = Math.max(jMax, j); }
+    bx0 = iMin * 256; bx1 = (iMax + 1) * 256; bz0 = jMin * 256; bz1 = (jMax + 1) * 256;
+  } else if (hills && hills.w > 0) {
+    bx0 = hills.x0; bx1 = hills.x0 + hills.w * hills.s; bz0 = hills.z0; bz1 = hills.z0 + hills.h * hills.s;
+  }
+  const inBounds = (x: number, z: number) => x >= bx0 && x <= bx1 && z >= bz0 && z <= bz1;
+  // The SF graph includes regional roads outside the modelled tile world (no terrain there,
+  // the site reports water). They are not part of the playable city model: drop any edge whose
+  // midpoint or either end lies outside the tile coverage. Nodes shared with such a dropped
+  // edge are coverage cuts (e.g. the Bay Bridge heading out of the tiles), not real dead ends.
+  const cutNodes = new Set<string>();
+  const edgeOutside = (e: any): boolean => {
+    if (e.cls === 'pedestrian' || !(e.lanes > 0)) return false;
+    const pts = e.pts as Float32Array;
+    if (!pts || pts.length < 4) return false;
+    const mid = Math.floor(pts.length / 4) * 2, n = pts.length;
+    return !(inBounds(pts[mid], pts[mid + 1]) && inBounds(pts[0], pts[1]) && inBounds(pts[n - 2], pts[n - 1]));
+  };
+  for (const e of graph.edges as any[]) {
+    if (!edgeOutside(e)) continue;
+    if (e.a !== undefined) cutNodes.add(`n${e.a}`);
+    if (e.b !== undefined) cutNodes.add(`n${e.b}`);
+  }
   const edges: AuditRoad[] = [];
   for (const e of graph.edges as any[]) {
     if (e.cls === 'pedestrian' || !(e.lanes > 0)) continue;
     const pts = e.pts as Float32Array;
     if (!pts || pts.length < 4) continue;
-    // The SF graph includes regional roads outside the modelled tile world (no terrain there,
-    // the site reports water). They are not part of the playable city model.
-    const mid = Math.floor(pts.length / 4) * 2;
-    if (!inWorld(pts[mid], pts[mid + 1])) continue;
+    if (edgeOutside(e)) continue;
     const elevated = !!(e.bridge || e.tunnel || e.ys || e.ya || e.yb || e.__aeroDeck);
     const levelAt = elevated
       ? (s: number) => (graph.level ? graph.level(e, s) : (e.ya ?? 0) + ((e.yb ?? 0) - (e.ya ?? 0)) * Math.min(1, s / (e.len || 1)))
@@ -171,11 +196,28 @@ function buildSfSite(
       return cityWorld.resolveVehicle(p, r, y0, y1, { nx: 0, nz: 0 });
     },
     collidable: (x, z) => {
-      try { const slot = raw.world.slot(x, z); return !!(slot && slot.data && slot.near); } catch { return false; }
+      // The site builds wall capsules per tile, and a building straddling a tile border keeps
+      // its capsules in its own tile's `near` list, which world.collide searches across the 3x3
+      // neighbourhood. Only judge collision where all 9 neighbouring tiles carry near data.
+      try {
+        const slots = raw.world.slots as Map<string, any> | undefined;
+        const ti = Math.floor(x / 256), tj = Math.floor(z / 256);
+        if (slots) {
+          for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) {
+            const slot = slots.get(`${ti + di}_${tj + dj}`);
+            if (!slot || !slot.data || !slot.near) return false;
+          }
+          return true;
+        }
+        const slot = raw.world.slot(x, z);
+        return !!(slot && slot.data && slot.near);
+      } catch { return false; }
     },
     detailedAt: (x, z) => {
       try { const slot = raw.world.slot(x, z); return !!(slot && slot.data); } catch { return false; }
     },
+    inBounds,
+    isCutNode: (key) => cutNodes.has(key),
     edgeName: (x, z) => {
       try { return graph.street(x, z)?.edge?.name || undefined; } catch { return undefined; }
     },

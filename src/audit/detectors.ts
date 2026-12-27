@@ -329,7 +329,10 @@ export function auditRoadGraph(site: AuditSite): AuditFlag[] {
         const turn = Math.acos(Math.max(-1, Math.min(1, dot)));
         // The two ends point away from the node; a straight continuation is ~180° apart.
         // Only a fold-back (both leaving in nearly the same direction) is a heading mismatch.
-        if (turn < 0.35 && !p.elevated && !q.elevated) {
+        // A node whose third connection was cut at the tile-coverage edge is not a real fold.
+        const cutP = !!site.isCutNode && site.isCutNode(p.end === 'a' ? p.e.nodeA : p.e.nodeB);
+        const cutQ = !!site.isCutNode && site.isCutNode(q.end === 'a' ? q.e.nodeA : q.e.nodeB);
+        if (turn < 0.35 && !p.elevated && !q.elevated && !cutP && !cutQ) {
           out.push(flag(site, 'road-graph', 'heading-mismatch', 'low', p.x, p.lvl, p.z, p.heading, p.e.name || q.e.name,
             { angle_deg: +(turn * 180 / Math.PI).toFixed(1), edgeA: p.e.id, edgeB: q.e.id },
             `Two connected road ends leave in nearly the same direction (${(turn * 180 / Math.PI).toFixed(1)}° apart).`));
@@ -337,8 +340,11 @@ export function auditRoadGraph(site: AuditSite): AuditFlag[] {
       }
       continue;
     }
-    // deg === 1: dangling end checks.
+    // deg === 1: dangling end checks. Ends outside the modelled tile coverage have no real
+    // terrain query (the site reports water there), so they are not judged.
     const v = list[0];
+    if (site.inBounds && !site.inBounds(v.x, v.z)) continue;
+    if (site.isCutNode && site.isCutNode(v.end === 'a' ? v.e.nodeA : v.e.nodeB)) continue;
     const terr = terrainOf(site, v.x, v.z);
     if (v.elevated && v.lvl - terr.height > 2.0 && terr.type !== 'WATER') {
       out.push(flag(site, 'road-graph', 'dangling-elevated', 'high', v.x, v.lvl, v.z, v.heading, v.e.name,
@@ -386,6 +392,7 @@ export function auditRoadGraph(site: AuditSite): AuditFlag[] {
     const list = nodes.get(comp[0]) || [];
     if (!list.length) continue;
     const v = list[0];
+    if (site.inBounds && !site.inBounds(v.x, v.z)) continue;
     out.push(flag(site, 'road-graph', 'unreachable', 'medium', v.x, v.lvl, v.z, v.heading, v.e.name,
       { nodes: comp.length, edge: v.e.id },
       `${comp.length} connected road node(s) here are unreachable by pathfinding from the city spawn.`));

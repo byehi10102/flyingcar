@@ -126,7 +126,7 @@ interface TunnelChain {
 interface SfCtx {
   world: SfWorld;
   graph: SfGraph;
-  index?: { sea?: number };
+  index?: { sea?: number; tiles?: Array<[number, number]> };
   camera?: { position: { x: number; y: number; z: number } };
   bridgeGuard?: BridgeGuard;
   on?(event: string, cb: (tile: { i: number; j: number }) => void): void;
@@ -219,6 +219,7 @@ export class SanFranciscoCity implements CityWorld {
     }
     this.world.wide = band.wide;
     this.fixRoadWidths();
+    this.pruneIsolatedRoads();
 
     // The parks/street cars are off, so their baked parked-car colliders must not push the
     // player car around invisibly. Real building walls, trees and street furniture stay.
@@ -274,6 +275,65 @@ export class SanFranciscoCity implements CityWorld {
       const s = med / w;
       e.wl = (e.wl ?? 0) * s;
       e.wr = (e.wr ?? 0) * s;
+    }
+  }
+
+  /**
+   * The source graph has small drivable islands disconnected from the city network (alley
+   * stubs like Belden Place / Hardie Place / Hotaling Place, Presidio service lanes, a Fort
+   * Mason cluster, a Marin fragment). No route can reach them from spawn, so they are demoted
+   * from the drivable graph (lanes = 0); their terrain, street meshes and colliders stay in
+   * the world. Connectivity is evaluated inside the modelled tile coverage, like the auditor.
+   */
+  private pruneIsolatedRoads(): void {
+    const list = this.graph.edges;
+    if (!Array.isArray(list)) return;
+    const idx = this.ctxRef.index;
+    let bx0 = -Infinity, bx1 = Infinity, bz0 = -Infinity, bz1 = Infinity;
+    if (idx?.tiles && idx.tiles.length) {
+      let iMin = Infinity, iMax = -Infinity, jMin = Infinity, jMax = -Infinity;
+      for (const [i, j] of idx.tiles) { iMin = Math.min(iMin, i); iMax = Math.max(iMax, i); jMin = Math.min(jMin, j); jMax = Math.max(jMax, j); }
+      bx0 = iMin * 256; bx1 = (iMax + 1) * 256; bz0 = jMin * 256; bz1 = (jMax + 1) * 256;
+    }
+    const inB = (x: number, z: number) => x >= bx0 && x <= bx1 && z >= bz0 && z <= bz1;
+    const drivable = (e: SfEdge) => e.cls !== 'pedestrian' && (e.lanes ?? 0) > 0 && e.a !== undefined && e.b !== undefined;
+    const edgeIn = (e: SfEdge) => {
+      const pts = e.pts, n = pts.length;
+      const mid = Math.floor(n / 4) * 2;
+      return inB(pts[mid], pts[mid + 1]) && inB(pts[0], pts[1]) && inB(pts[n - 2], pts[n - 1]);
+    };
+    const adj = new Map<number, Set<number>>();
+    for (const e of list) if (drivable(e) && edgeIn(e)) {
+      const a = e.a as number, b = e.b as number;
+      if (!adj.has(a)) adj.set(a, new Set());
+      if (!adj.has(b)) adj.set(b, new Set());
+      adj.get(a)!.add(b); adj.get(b)!.add(a);
+    }
+    if (!adj.size) return;
+    let start = -1, bd = Infinity;
+    for (const e of list) if (drivable(e) && edgeIn(e)) {
+      const pts = e.pts, n = pts.length;
+      for (const [x, z, nn] of [[pts[0], pts[1], e.a as number], [pts[n - 2], pts[n - 1], e.b as number]] as Array<[number, number, number]>) {
+        if (!adj.has(nn)) continue;
+        const d = Math.hypot(x - SF_SPAWN.x, z - SF_SPAWN.z);
+        if (d < bd) { bd = d; start = nn; }
+      }
+    }
+    if (start < 0) return;
+    const comp = new Map<number, number>(), sizes: number[] = [];
+    for (const n of adj.keys()) {
+      if (comp.has(n)) continue;
+      const id = sizes.length; const st = [n]; comp.set(n, id); let cnt = 0;
+      while (st.length) {
+        const v = st.pop()!; cnt++;
+        for (const m of adj.get(v) || []) if (!comp.has(m)) { comp.set(m, id); st.push(m); }
+      }
+      sizes.push(cnt);
+    }
+    const mainId = comp.get(start);
+    for (const e of list) if (drivable(e) && edgeIn(e)) {
+      const cid = comp.get(e.a as number);
+      if (cid !== undefined && cid !== mainId && (sizes[cid] ?? 0) <= 20) e.lanes = 0;
     }
   }
 

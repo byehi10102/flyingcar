@@ -49,7 +49,7 @@ Nothing is downloaded from the original sites at runtime.
     Stockton St/2688,-2253 smoothing in `world/tiles/10_-9.bin`, the street/sidewalk
     cross-section flattening applied to 1,966 tile height grids on 2026-12-26
     (`scripts/flatten-sf-streets.mjs`), and the pass-2 fixes of 2026-12-27
-    (`scripts/fix-sf-city-pass2.mjs`: σ28/35/45 mirror-extended crest smoothing with crossing-level blend and join anchoring, 170 deck + 273 road + 26 overlap buildings removed, 24 width stubs normalised, 447 props + 351 trees moved to kerbs, 276 props hidden, 770 freeway lamp masts hidden in `freeway/freeway.bin`), plus the auditor index
+    (`scripts/fix-sf-city-pass2.mjs`: σ28/35/45 mirror-extended crest smoothing with crossing-level blend, join anchoring and spatial grid anti-alias, 170 deck + 273 road + 26 overlap buildings removed, 24 width stubs normalised, 447 props + 351 trees moved to kerbs, 276 props + 21 overlapping props hidden, 770 freeway lamp masts hidden in `freeway/freeway.bin`), plus the auditor index
     `public/sf/audit-city.bin` (13.9 MB, built from those tiles by
     `scripts/build-sf-audit-pack.mjs`; loaded only in `?audit=1` mode).
 - **Phones/tablets**: `SF_FRAME_PATH` no longer pins `q=high`; the site's own governor picks `low`

@@ -118,6 +118,10 @@ export interface AuditSite {
   collidable?(x: number, z: number): boolean;
   /** True when detailed (LOD 0/1) terrain tiles are streamed here; far terrain is coarse. */
   detailedAt?(x: number, z: number): boolean;
+  /** True when x/z lies inside the modelled city tile coverage (false for external regional roads). */
+  inBounds?(x: number, z: number): boolean;
+  /** True for a road node whose other connection was cut off by the tile-coverage edge filter. */
+  isCutNode?(key: string): boolean;
   edgeName(x: number, z: number): string | undefined;
   spawn: { x: number; y: number; z: number; heading: number };
   note: string;
