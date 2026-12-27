@@ -45,8 +45,10 @@ Nothing is downloaded from the original sites at runtime.
     files (80.2 MB; `world/graph.bin` 600 KB and `world/far.bin` 1.39 MB also present);
   - the 67 `*.s.webp` small texture variants (6.2 MB) the site requests only in its low/slim
     phone mode are present (they were missing until 2026-12-26 and broke the phone low tier);
-  - the only binary edits are the mirror wrapper (`public/sf/index.html`) and one patched tile
-    (`world/tiles/10_-9.bin`, the Stockton St/2688,-2253 smoothing from the earlier fix).
+  - the only binary edits are the mirror wrapper (`public/sf/index.html`), the earlier
+    Stockton St/2688,-2253 smoothing in `world/tiles/10_-9.bin`, and the street/sidewalk
+    cross-section flattening applied to 1,966 tile height grids on 2026-12-26
+    (`scripts/flatten-sf-streets.mjs`, see the street flatness section below).
 - **Phones/tablets**: `SF_FRAME_PATH` no longer pins `q=high`; the site's own governor picks `low`
   + its memory-slim mode on phones (and its measured tier on desktop), and our Quality bar still
   overrides it live. The wrapper keeps a lighter streaming band on handhelds (near 140 m / mid
@@ -110,6 +112,35 @@ Known limit: a tunnel's portal height before its nearby LOD-0 tile has streamed 
 coarse far heightmap (off by up to ~7 m at Broadway/Presidio). Normal driving prefetches tiles
 ahead so this settles before arrival; teleporting straight into a portal while the tile is still
 coarse can put the car on the hill above the bore until the tile refines.
+
+### San Francisco — street and sidewalk flatness (2026-12-26)
+
+RideAroundSF builds every road, sidewalk and building height from each tile's 67×67 height grid
+(4 m spacing) and the raw DEM tilts a sidewalk across its width toward the buildings on hillside
+blocks. `scripts/flatten-sf-streets.mjs` rebuilds those height grids from the mirrored
+`world/graph.bin`: for each non-bridge/non-tunnel surface street it projects the road centerline
+grade across the carriageway + sidewalk band (+6 m grid margin), interpolating between the
+road's own centreline samples and averaging overlapping corridors at junctions. The longitudinal
+slope of a real hill is unchanged; only the lateral DEM tilt is removed. All 1,966 affected
+tiles were rewritten in place with the same uint16 delta/byte-shuffle `h` codec (script output
+matches the checked-in tiles byte-for-byte; 2,254 tiles still present, 80 MB).
+
+- Quantitative check on the mirror's own vector sidewalk polygons: flat-road triangles
+  (`slope < 5°`) sharing an edge with a sidewalk triangle that was >0.4 m off the road plane
+  dropped from **2,406 to 648** (73% fewer); the 8 hillside tiles covered by the regression
+  test (previously up to 34 hits each) are now **0** (`tests/sf-streets.test.mjs`).
+  The remaining hits are dominated by freeway embankments, off-road park trails/stairs and
+  steep junction ramps, not ordinary sidewalks.
+- Visual before/after (aligned street-level + overhead, headless Chrome): 30th St/Noe Valley
+  (373,3132), 15th Ave/Noriega (-3064,1564), Laguna Honda/Forest Knolls (-2212,1947),
+  Kensington Way (-2073,3060), Baden/Circular (-186,4405), Noe Valley, Twin Peaks Blvd and
+  Bayshore now show level sidewalk strips at road height; the DEM bank sits outside the slab
+  instead of tilting the pavement. Downtown/Market intersections and bridges/tunnels are
+  unchanged. Tile overlap seams retain only the 2 pre-existing >5 cm pairs (the 7 m cliff at
+  8_-18); no new seam steps were introduced.
+- Regression: `tests/sf-streets.test.mjs` (flatness of eight previously-broken hillside tiles +
+  height seam overlap), `tests/sf-city.test.mjs`; host/upstream TypeScript and production build
+  unchanged.
 
 ## Toronto — built from hhaidar/toronto-simulator
 
