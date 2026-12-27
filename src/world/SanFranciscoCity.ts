@@ -878,10 +878,20 @@ export class SanFranciscoCity implements CityWorld {
     // Level-aware snap: a deck may only be selected if it is not above the car by more than a
     // small step, and when the site query returns a much lower deck while a higher deck exists
     // at/below the car we pick the highest drivable surface below y + MAX_SNAP_UP instead.
-    const MAX_SNAP_UP = 0.75;
+    const MAX_SNAP_UP = 0.3;
     const deck = this.corridorDeckAt(x, z, y);
     if (deck && deck.y <= y + MAX_SNAP_UP) return { height: deck.y, type: deck.tunnel ? 'TUNNEL' : 'BRIDGE' };
     const g = this.world.ground(x, z, y);
+    // The site query sometimes returns the terrain far below a bridge (Golden Gate, stacked
+    // ramps) or a lower deck even when a higher drivable deck is at/below the car. Check the
+    // graph's drivable decks first and prefer the highest one at or below y + MAX_SNAP_UP.
+    if (y > -1e6) {
+      const best = this.highestDeckBelow(x, z, y + MAX_SNAP_UP);
+      if (best) {
+        if (g.deck && best.height > g.y + 0.05) return best;
+        if (!g.deck && best.height > g.y + 0.2) return best;
+      }
+    }
     if (g.deck) {
       if (g.y <= y + MAX_SNAP_UP && y - g.y <= 2.6) {
         // The site's ground query prefers any deck near the requested height, so a surface street

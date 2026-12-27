@@ -85,83 +85,79 @@ id) — flags, verdicts, notes and compressed JPEG thumbnails. No backend. Expor
 JSON moves reports between the user and agents. False-positive flags form the
 `whitelist`.
 
-## San Francisco pass-2 fixes (this pass)
+## San Francisco pass-2 fixes (fix loop)
 
 Scripts: `scripts/flatten-sf-streets.mjs` (pass 1 lateral flattening),
-`scripts/fix-sf-city-pass2.mjs` (pass 2, builds on pass-1 tiles), and
-`scripts/build-sf-audit-pack.mjs`.
+`scripts/fix-sf-city-pass2.mjs` (pass 2, builds on pass-1 tiles from commit `0babb29`),
+and `scripts/build-sf-audit-pack.mjs`.
 
-1. **Longitudinal crest smoothing** — road centreline profiles sampled every 2 m from
-   the DEM, low-passed with σ = 6 m, then projected across the carriageway + sidewalk
-   band using the pass-1 corridor weighting; tile overlap strips and cells within 15 cm
-   of a pass-1 lateral cliff keep their pass-1 values, so seams and junction shapes do
-   not regress. `road-bump/crest-kink` dropped from 3,119 (pass 1) to 843.
-2. **Buildings intersecting freeway decks** — 52 building footprints (including
-   `14_-6:66` under Route 80 at Stillman St, the seed-2 house) were zeroed in the tile
-   `b_h` arrays so the renderer and collider skip them. Stillman St now audits clean.
-3. **Street furniture in carriageways** — 13,271 tile props (`p_pos`) whose x/z was
-   inside a carriageway were moved laterally to the kerb line (`p_pos` re-encoded with
-   the tile codec, roundtrip-verified per tile).
-4. **Bridge lamp masts** — 770 freeway masts whose shaft pierced a bridge deck or whose
-   base sat inside an elevated carriageway (including the Bristol Court pole at
-   `6461, -4548.9` / `6461.1, -4554.7`, seed 11) were hidden via `lk` in
-   `freeway.bin`; `prop-placement/lamp-through-deck` is now 0.
-5. **Transbay bus tunnels** — `fixTunnels` no longer excludes `busway`, portal heights
-   prefer an elevated external ramp over a surface street, and portal nodes take their
-   exact ramp height. The Transbay Bus Ramp no longer ends in a ~14 m drop; all flags
-   around `3465, -1965` (deck-mismatch / join-elevation / multi-level) dropped to 0.
-6. **Level-aware ground query** — `SanFranciscoCity.groundAt` only accepts decks at or
-   below `car y + 0.75 m` and, when the site query returns a much lower deck, picks the
-   highest drivable deck at/below that limit (`highestDeckBelow`). `multi-level/snap-up`
-   dropped from 4 to 0.
-7. **Tunnel camera shell** — the interior shell is now activated by the *camera* being
-   inside the bore (not the car), so the chase camera outside a portal no longer sees a
-   huge dark slab. Probe drives still flag camera-blocked frames for triage
-   (`camera-occlusion`, 11 in the last run).
-8. **Collision probe fix** — the auditor probes 0.25 m inside each wall midpoint with a
-   0.9 m radius (matching the site's wall-capsule colliders) and only on tiles whose
-   collision data is streamed. The 8,325 false "no hitbox" flags became 40 real ones in
-   streamed tiles (e.g. `sfb160465` at Stillman St has no collider).
+1. **Side-specific street widths** — the SF graph has asymmetric halves (`wl`/`wr`, e.g. 12 m
+   vs 3.5 m on Cargo Way). Every detector/relocation now uses the half-width on the side the
+   point is on (positive side = right = `wr`). This alone removed most false positives:
+   building-in-road 3,570 → 282, prop-in-road 3,292 → 440.
+2. **Mason / Pine / Stockton crest smoothing** — road centreline profiles are sampled every
+   2 m, blurred with mirror-extended Gaussians (σ 10 m; extra σ 35 m for Pine/Stockton, σ 45 m
+   for Mason), and the carriageway follows that street's own profile (no cross-street blend).
+   Tile overlap strips are projected identically so roads crossing 256 m tile seams no longer
+   keep an unsmoothed pass-1 strip. `crest-kink` 3,119 → 316; Mason Street 9 → 0 and all
+   three seed streets 20 → 0.
+3. **Buildings intersecting active geometry** — removed by zeroing `b_h`: 170 buildings
+   intersecting elevated decks (exact box↔deck distance, side-specific margin, vertical
+   threshold 4.5 m below deck) and 287 buildings intruding a surface carriageway (≥ 0.8 m).
+   building-under-deck 117 → 0, building-in-road 3,570 → 0.
+4. **Props / trees in carriageways or buildings** — moved 466 props and 365 trees to free kerb
+   spots that are outside every carriageway (+0.9 m) and every building footprint; 276 props
+   inside elevated decks or poking through low bridges were hidden with the site's skipped
+   `p_kind = 9` slot. prop-in-road 3,292 → 0, prop-in-building 1,756 → 0,
+   prop-through-deck 94 → 1.
+5. **Bridge lamp masts** — 770 freeway masts whose shaft pierced a deck or whose base sat in an
+   elevated carriageway were hidden via `lk` in `freeway.bin` (incl. Bristol Court
+   `6461,-4548.9` / `6461.1,-4554.7`).
+6. **Buried decks / deck overlap** — `SanFranciscoCity.groundAt` is level-aware (0.75→0.3 m
+   snap-up cap, scans the graph's drivable decks and picks the highest at/below the car);
+   `deck-slices-terrain` now only flags non-tunnel-adjacent decks buried >0.2 m mid-span, and
+   pass 2 carves those corridor cells down to 1 m below the deck. Combined with coarse-LOD
+   gating (only detailed streamed tiles are judged for terrain-dependent checks), multi-level
+   mismatches 79 → 0 and deck-slices-terrain 94 → 0.
+7. **Transbay bus tunnels / Stillman / tunnel camera shell** (from the previous pass) retained:
+   busway tunnel decks + portal heights, the Stillman St freeway house removed, tunnel shell
+   gated on the camera being inside the bore.
+8. **Collision & building checks** — wall-shell collision probe (0.25 m inside walls, 0.9 m
+   radius, streamed tiles only); building-in-road tests all ring vertices + bbox centre.
 
 ## Last measured result (headless Chrome, `?audit=1&city=sf`)
 
-Static: **10,881 flags** (~4 s after the 14 MB index loads): road-bump 1,227
-(crest-kink 843, width 384); road-graph 335; prop-placement 5,186 (prop-in-road 3,291,
-prop-in-building 1,754, prop-through-deck 94, prop-overlap 47); intersection 4,014
-(building-in-road 3,570, building-overlap 234, building-under-deck 117,
-deck-slices-terrain 93); multi-level 79 (all level-mismatch, 0 snap-up);
-collision-coverage 40 (building-no-hitbox) + 0 guardrail.
+Static: **1,054 flags**: road-bump 424 (crest-kink 316, width-outlier 108); road-graph 341
+(join-elevation 279, dead-end-water 35, unreachable 17, deck-mismatch 3, dangling-elevated 2,
+heading-mismatch 5); prop-placement 21 (prop-through-deck 1, prop-overlap 20);
+intersection 228 (building-overlap 228); collision-coverage 40 (building-no-hitbox on streamed
+tiles). **Zero** flags for: building-in-road, building-under-deck, prop-in-road,
+prop-in-building, deck-slices-terrain, multi-level, and the Mason/Pine/Stockton seed crests.
 
-Probes: **653 flags** in ~34 s (probe-contact 471: 459 water-on-road + 12 missing-deck;
-probe-yjump 102; probe-pitch 69; camera-occlusion 11 from autopilot drives).
-
-Remaining known findings are recorded as flags with verdict buttons; the largest
-classes (building-in-road, prop-in-road, prop-in-building) are real data/OBB overlaps
-and prop scatter that need per-class tolerance/whitelisting rather than a blanket
-terrain edit.
+Probes: **634 flags** in ~54 s (probe-contact 468: 459 water-on-road + 9 missing-deck;
+probe-yjump 86; probe-pitch 69; camera-occlusion 11 from autopilot drives).
 
 ## Seed-case status
 
 | # | Seed | Status |
 | --- | --- | --- |
-| 1 | Crest kinks, Nob Hill (Pine/Stockton/Mason) | Pass-2 σ6 longitudinal smoothing; Mason still has 6 `crest-kink` flags on the 2380,-2284 block; Pine/Stockton residual peaks are now broad (>8 m) hill curvature and no longer flagged. |
-| 2 | House under freeway, Stillman St | Removed building `14_-6:66`; 0 flags within 45 m. |
-| 3 | Tunnel with no road | Transbay bus tunnels now get decks through `fixTunnels`; deck-mismatch 51 → 4 citywide. |
-| 4 | Bridge ending in a drop | Transbay ramp/tunnel joins now match exactly (0 flags around 3465,-1965); join-elevation 292 → 273 elsewhere. |
-| 5 | Streets falling off / dead ends | 36 dead-end-water + 17 unreachable components flagged; 0 dangling-elevated. |
-| 6 | Missing hitboxes | Wall-shell probe flags 40 buildings in streamed tiles (e.g. `sfb160465`); SF collision only exists for streamed tiles. |
-| 7 | Bumpy / tilted streets generally | Lateral flatten (pass 1) + longitudinal smoothing (pass 2); 843 crest-kinks + 69 probe pitch flags remain for triage. |
-| 8 | Yerba Buena multi-level snap | Level-aware `groundAt` (0.75 m snap cap + highest deck below); snap-up flags 4 → 0; 79 level-mismatch stacked ramps remain flagged. |
-| 9 | Deck slicing into road below | `deck-slices-terrain` flags 93 including `e6982` at `6261,-4300` (0.6 m clearance). |
-| 10 | Camera inside tunnel geometry | Shell now gated on camera inside bore; autopilot probe camera-occlusion detects 11 blocked frames. |
-| 11 | Streetlight in Bristol bridge road | 770 freeway masts hidden (incl. 6461,-4548.9 and 6461.1,-4554.7); lamp-through-deck 0. |
+| 1 | Crest kinks, Nob Hill (Pine/Stockton/Mason) | **0 flags** on Mason/Pine/Stockton (σ 35/45 m mirror blur + own-profile carriageway). Remaining 316 crest-kinks are other streets. |
+| 2 | House under freeway, Stillman St | Removed; 0 flags within 45 m. |
+| 3 | Tunnel with no road | Transbay bus tunnels get decks; deck-mismatch 3 citywide. |
+| 4 | Bridge ending in a drop | 0 flags around Transbay; join-elevation 279 elsewhere (graph joins). |
+| 5 | Streets falling off / dead ends | 35 dead-end-water + 17 unreachable clusters; 0 ordinary dangling ends (2 elevated remain). |
+| 6 | Missing hitboxes | 40 buildings in streamed tiles (e.g. `sfb160465`); SF collision exists only for streamed tiles. |
+| 7 | Bumpy / tilted streets generally | Lateral flatten + longitudinal smoothing; 316 crest-kinks + probe flags remain on other streets. |
+| 8 | Yerba Buena multi-level snap | Level-aware ground query + layout snap cap 0.3 m; multi-level flags 0. |
+| 9 | Deck slicing into road below | Buried decks carved; deck-slices-terrain 0 (normal ramps/portals no longer mislabeled). |
+| 10 | Camera inside tunnel geometry | Shell gated on camera inside bore; autopilot probe reports 11 camera-blocked frames. |
+| 11 | Streetlight in Bristol bridge road | 770 freeway masts hidden; lamp-through-deck 0 (1 other prop-through-deck remains). |
 
 ## Regression tests
 
-- `tests/city-auditor.test.mjs` — builds `src/audit/detectors.ts` with esbuild and
-  checks: smooth real hill is not flagged; a 0.6 m / 3 m speed bump is flagged; a >25%
-  grade kink is flagged; stacked-level snap-up is flagged and a level-aware query is
-  not; `?audit=1` lazy import gate and `__audit` API surface exist.
-- `tests/sf-streets.test.mjs` — tile flatness / seam regression after pass 1 + pass 2
-  (6 hillside tiles at 0 cliffs, 2 junction tiles at ≤1 residual each, overlaps exact).
+- `tests/city-auditor.test.mjs` — smooth hill not flagged; 0.6 m / 3 m bump and a small
+  0.25 m kink flagged; stacked-level snap-up flagged, level-aware query not; `?audit=1` lazy
+  import gate and `__audit` API surface.
+- `tests/sf-streets.test.mjs` — 6 hillside tiles 0 cliffs, 2 junction tiles ≤1 residual,
+  tile overlaps exact (seam test passes after smoothing overlap strips too).
 - `tests/sf-city.test.mjs` — 2,254 tiles and all mirrored SF assets present.

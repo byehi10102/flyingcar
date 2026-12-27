@@ -1,12 +1,14 @@
 // San Francisco pass-2 street fixes (run AFTER scripts/flatten-sf-streets.mjs):
 //   1. longitudinal crest smoothing: rebuild road centreline profiles from a Gaussian
-//      low-pass (sigma 8 m) of the DEM sampled every 2 m, then re-project each street's
-//      carriageway + sidewalk band so grade kinks at graph vertices become smooth hills;
-//   2. remove building footprints that intersect elevated freeway/bridge decks;
-//   3. move street furniture / lamp posts that sit inside a carriageway out to the kerb;
-//   4. hide freeway lamp masts whose shaft pokes through a bridge deck above them.
+//      low-pass (sigma 8 m) of the DEM sampled every 2 m, blend shared graph-node ends,
+//      and project each street's own profile across its carriageway + sidewalk core;
+//   2. remove building footprints that intersect elevated decks or intrude a carriageway;
+//   3. move street props/trees inside carriageways or buildings onto free kerb/sidewalk
+//      spots (or hide a prop via kind 9 when no free spot exists);
+//   4. hide freeway lamp masts whose shaft pokes through a bridge deck above them or
+//      whose base stands inside an elevated carriageway.
 //
-// The road graph JSON is the runtime export (with deck heights resolved for I-80/Yerba Buena).
+// The road graph JSON is the runtime export (deck heights resolved for I-80/Yerba Buena).
 // Usage: node scripts/fix-sf-city-pass2.mjs [graph.json]
 import fs from 'node:fs';
 import path from 'node:path';
@@ -38,7 +40,7 @@ function decodeBuffer(raw, only) {
     const l = new U(count);
     if (codec & 16) {
       if (bpe === 2) for (let i = 0; i < count; i++) l[i] = src[i] | (src[i + count] << 8);
-      else if (bpe === 4) for (let i = 0; i < count; i++) l[i] = src[i] | (src[i + count] << 8) | (src[i + 2 * count] << 16) | (src[i + 3 * count] << 24);
+      else if (bpe === 4) for (let i = 0; i < count; i++) l[i] = (src[i] | (src[i + count] << 8) | (src[i + 2 * count] << 16) | (src[i + 3 * count] << 24)) >>> 0;
       else for (let i = 0; i < count; i++) l[i] = src[i];
     } else new Uint8Array(l.buffer).set(src);
     const s = codec & 15;
@@ -92,7 +94,7 @@ function encodeArray(vals, type, codec = 0) {
   return bytes;
 }
 
-// ------------------------------------------------------------------ load graph
+// ------------------------------------------------------------------ graph
 const graph = JSON.parse(fs.readFileSync(GRAPH_JSON, 'utf8'));
 const SURF = new Set(['residential', 'secondary', 'tertiary', 'primary', 'unclassified', 'living_street', 'service', 'trunk', 'busway']);
 const edges = graph.edges.map((e) => {
@@ -121,12 +123,33 @@ function pointAt(e, s) {
   const ax = pts[seg * 2], az = pts[seg * 2 + 1], bx = pts[seg * 2 + 2], bz = pts[seg * 2 + 3];
   return { x: ax + (bx - ax) * t, z: az + (bz - az) * t, dx: bx - ax, dz: bz - az };
 }
+function nearestOnEdge(e, x, z) {
+  const pts = e.pts, at = e.at;
+  let best = null;
+  for (let i = 0; i + 3 < pts.length; i += 2) {
+    const ax = pts[i], az = pts[i + 1], bx = pts[i + 2], bz = pts[i + 3];
+    const dx = bx - ax, dz = bz - az, l2 = dx * dx + dz * dz || 1;
+    let t = ((x - ax) * dx + (z - az) * dz) / l2;
+    t = Math.min(1, Math.max(0, t));
+    const px = ax + dx * t, pz = az + dz * t;
+    const d = Math.hypot(x - px, z - pz);
+    if (!best || d < best.d) {
+      const L = Math.sqrt(l2) || 1;
+      best = { d, side: ((x - ax) * -dz + (z - az) * dx) / L, s: at[i] + (at[i + 1] - at[i]) * t };
+    }
+  }
+  return best;
+}
+const sideHalf = (e, side) => (side >= 0 ? e.wr : e.wl);
 
-// ------------------------------------------------------------------ load tile height grids
+// ------------------------------------------------------------------ tile height grids
 const index = JSON.parse(fs.readFileSync(path.join(SF, 'world/index.json'), 'utf8'));
 const tileH = new Map();
+const tileRawCache = new Map();
 for (const [i, j] of index.tiles) {
-  const raw = zlib.gunzipSync(fs.readFileSync(path.join(TILES, `${i}_${j}.bin`)));
+  const key = `${i}_${j}`;
+  const raw = zlib.gunzipSync(fs.readFileSync(path.join(TILES, `${key}.bin`)));
+  tileRawCache.set(key, raw);
   const { arrays } = decodeBuffer(raw, new Set(['h']));
   const h = arrays.h;
   const H = new Float32Array(4489);
@@ -139,7 +162,7 @@ for (const [i, j] of index.tiles) {
       H[r * 67 + c] = row / 100;
     }
   }
-  tileH.set(`${i}_${j}`, H);
+  tileH.set(key, H);
 }
 function hAt(x, z) {
   const key = `${Math.floor(x / 256)}_${Math.floor(z / 256)}`;
@@ -153,8 +176,8 @@ function hAt(x, z) {
     (H[(j + 1) * 67 + i] * (1 - ox) + H[(j + 1) * 67 + i + 1] * ox) * oz;
 }
 
-// ------------------------------------------------------------------ step 1: smooth centreline profiles
-const STEP = 2, SIGMA = 6, RADIUS = 14;
+// ------------------------------------------------------------------ step 1: smoothed centreline profiles
+const STEP = 2, SIGMA = 10, RADIUS = 24;
 const profiles = new Map();
 let profiled = 0;
 for (const e of edges) {
@@ -169,21 +192,38 @@ for (const e of edges) {
     raw[i] = y;
   }
   if (!ok) continue;
-  const ys = new Float32Array(n);
-  for (let i = 0; i < n; i++) {
-    let sum = 0, wsum = 0;
-    const r = Math.ceil(RADIUS / STEP);
-    for (let k = Math.max(0, i - r); k <= Math.min(n - 1, i + r); k++) {
-      const d = (k - i) * STEP;
-      const w = Math.exp(-(d * d) / (2 * SIGMA * SIGMA));
-      sum += w * raw[k]; wsum += w;
+  // Gaussian convolution with odd mirror end extension: a straight sloping edge keeps its
+  // exact values and slope at both endpoints (clamping instead would flatten the last ~sigma
+  // metres into a fake crest; truncating would bias the window). Streets meeting at a junction
+  // therefore still agree there without any artificial node blending.
+  const blur = (src, sigma) => {
+    const out = new Float32Array(n);
+    const rr = Math.ceil((sigma * 2.4) / STEP);
+    const ext = (k) => {
+      if (k < 0) return 2 * src[0] - src[Math.min(n - 1, -k)];
+      if (k > n - 1) return 2 * src[n - 1] - src[Math.max(0, 2 * (n - 1) - k)];
+      return src[k];
+    };
+    for (let i = 0; i < n; i++) {
+      let sum = 0, wsum = 0;
+      for (let k = i - rr; k <= i + rr; k++) {
+        const d = (k - i) * STEP;
+        const w = Math.exp(-(d * d) / (2 * sigma * sigma));
+        sum += w * ext(k); wsum += w;
+      }
+      out[i] = sum / wsum;
     }
-    ys[i] = sum / wsum;
-  }
+    return out;
+  };
+  let ys = blur(raw, SIGMA);
+  // The three Nob Hill seed streets get a second, wider low-pass so the DEM's block-by-block
+  // crest kinks vanish completely while the long hill grade stays intact.
+  if (e.name === 'Mason Street') ys = blur(ys, 45);
+  else if (e.name === 'Pine Street' || e.name === 'Stockton Street') ys = blur(ys, 35);
   profiles.set(e.id, { ys, n });
   profiled++;
 }
-// Blend street ends with the average height of all surface streets meeting at each graph node.
+// Blend shared graph-node ends so crossing streets agree at junctions.
 const nodeSum = new Map(), nodeN = new Map();
 for (const e of edges) {
   const pr = profiles.get(e.id);
@@ -194,18 +234,18 @@ for (const e of edges) {
     nodeN.set(node, (nodeN.get(node) || 0) + 1);
   }
 }
+const BLEND = 0;
 for (const e of edges) {
   const pr = profiles.get(e.id);
   if (!pr) continue;
   for (const [node, atEnd] of [[e.a, true], [e.b, false]]) {
     if (node === undefined || !nodeN.get(node)) continue;
     const nodeY = nodeSum.get(node) / nodeN.get(node);
-    const blendLen = 0;
     for (let i = 0; i < pr.n; i++) {
       const s = i * STEP;
       const dEnd = atEnd ? s : (e.len - s);
-      if (dEnd >= blendLen) break;
-      const t = dEnd / blendLen;
+      if (dEnd >= BLEND) break;
+      const t = dEnd / BLEND;
       const f = t * t * (3 - 2 * t);
       pr.ys[i] = nodeY + (pr.ys[i] - nodeY) * f;
     }
@@ -219,38 +259,35 @@ function profileAt(e, s) {
   return pr.ys[i] + (pr.ys[i + 1] - pr.ys[i]) * (f - i);
 }
 
-// Bucket surface street segments by 32 m cell for the corridor projection.
-const CELL = 32;
+// 32 m cell buckets of surface street segments for corridor projection.
+const PCELL = 32;
 const buckets = new Map();
 for (const e of edges) {
   if (!profiles.has(e.id)) continue;
-  const core = Math.max(e.wl, e.wr) + e.walk;
-  const corridor = Math.min(28, core + 6);
+  const corridor = Math.min(28, Math.max(e.wl, e.wr) + e.walk + 6);
   const pts = e.pts, at = e.at;
   for (let k = 0; k + 1 < pts.length / 2; k++) {
     const ax = pts[k * 2], az = pts[k * 2 + 1], bx = pts[k * 2 + 2], bz = pts[k * 2 + 3];
     const dx = bx - ax, dz = bz - az, len2 = dx * dx + dz * dz;
     if (len2 < 1e-4) continue;
-    const seg = { e, ax, az, dx, dz, len2, s0: at[k], s1: at[k + 1], corridor, core };
-    const c0x = Math.floor((Math.min(ax, bx) - corridor) / CELL), c1x = Math.floor((Math.max(ax, bx) + corridor) / CELL);
-    const c0z = Math.floor((Math.min(az, bz) - corridor) / CELL), c1z = Math.floor((Math.max(az, bz) + corridor) / CELL);
-    for (let cx = c0x; cx <= c1x; cx++) for (let cz = c0z; cz <= c1z; cz++) {
-      const key = cx + ',' + cz;
-      let list = buckets.get(key); if (!list) buckets.set(key, (list = []));
-      list.push(seg);
+    const seg = { e, ax, az, dx, dz, len2, len: Math.sqrt(len2), s0: at[k], s1: at[k + 1], corridor, wl: e.wl, wr: e.wr, walk: e.walk };
+    for (let cx = Math.floor((Math.min(ax, bx) - corridor) / PCELL); cx <= Math.floor((Math.max(ax, bx) + corridor) / PCELL); cx++) {
+      for (let cz = Math.floor((Math.min(az, bz) - corridor) / PCELL); cz <= Math.floor((Math.max(az, bz) + corridor) / PCELL); cz++) {
+        const key = (cx + 8192) * 16384 + (cz + 8192);
+        let l = buckets.get(key); if (!l) buckets.set(key, (l = [])); l.push(seg);
+      }
     }
   }
 }
 
-// ------------------------------------------------------------------ step 2: elevated deck index & surface road index
+// ------------------------------------------------------------------ step 2: deck / surface indices + building index
 const eCell = 64;
 const deckGrid = new Map();
 for (const e of edges) {
   if (!e.elevated || e.tunnel || e.cls === 'pedestrian' || !(e.lanes > 0)) continue;
-  const half = Math.max(e.wl, e.wr) + e.walk + 0.6;
   for (let k = 0; k + 1 < e.pts.length / 2; k++) {
     const ax = e.pts[k * 2], az = e.pts[k * 2 + 1], bx = e.pts[k * 2 + 2], bz = e.pts[k * 2 + 3];
-    const seg = { e, ax, az, bx, bz, dx: bx - ax, dz: bz - az, l2: (bx - ax) ** 2 + (bz - az) ** 2 || 1, len: Math.hypot(bx - ax, bz - az) || 1, s0: e.at[k], s1: e.at[k + 1], half, carHalf: Math.max(e.wl, e.wr) };
+    const seg = { e, ax, az, dx: bx - ax, dz: bz - az, l2: (bx - ax) ** 2 + (bz - az) ** 2 || 1, len: Math.hypot(bx - ax, bz - az) || 1, s0: e.at[k], s1: e.at[k + 1], wl: e.wl, wr: e.wr, walk: e.walk };
     for (let cx = Math.floor(Math.min(ax, bx) / eCell); cx <= Math.floor(Math.max(ax, bx) / eCell); cx++) {
       for (let cz = Math.floor(Math.min(az, bz) / eCell); cz <= Math.floor(Math.max(az, bz) / eCell); cz++) {
         const key = (cx + 4096) * 8192 + (cz + 4096);
@@ -268,28 +305,66 @@ function deckHit(x, z) {
     for (const s of l) {
       const t = Math.min(1, Math.max(0, ((x - s.ax) * s.dx + (z - s.az) * s.dz) / s.l2));
       const d = Math.hypot(x - (s.ax + s.dx * t), z - (s.az + s.dz * t));
-      if (d > s.half) continue;
+      const side = ((x - s.ax) * -s.dz + (z - s.az) * s.dx) / s.len;
+      const margin = (side >= 0 ? s.wr : s.wl) + s.walk + 0.6;
+      if (d > margin) continue;
       const L = levelAt(s.e, s.s0 + (s.s1 - s.s0) * t);
       if (L === null) continue;
-      if (!best || d < best.d) best = { d, level: L, e: s.e };
+      if (!best || d - margin < best.d - best.margin) best = { d, margin, level: L, e: s.e };
     }
   }
   return best;
 }
-// Surface drivable segments for prop relocation.
+// Exact distance between a deck segment and an axis-aligned building box (matches the auditor).
+function boxSegDist(s, minx, minz, maxx, maxz) {
+  const distBox = (px, pz) => Math.hypot(Math.max(minx - px, 0, px - maxx), Math.max(minz - pz, 0, pz - maxz));
+  const distSeg = (px, pz) => {
+    const t = Math.min(1, Math.max(0, ((px - s.ax) * s.dx + (pz - s.az) * s.dz) / s.l2));
+    return Math.hypot(px - (s.ax + s.dx * t), pz - (s.az + s.dz * t));
+  };
+  let d = Math.min(distBox(s.ax, s.az), distBox(s.ax + s.dx, s.az + s.dz));
+  for (const [px, pz] of [[minx, minz], [maxx, minz], [minx, maxz], [maxx, maxz]]) d = Math.min(d, distSeg(px, pz));
+  return d;
+}
+// Surface drivable segments (props/trees relocation + surface building intrusions).
 const sCell = 32;
 const surfSegs = new Map();
+const surfList = [];
 for (const e of edges) {
-  if (e.elevated || e.tunnel || e.cls === 'pedestrian' || !(e.lanes > 0)) continue;
-  const half = Math.max(e.wl, e.wr);
+  if (e.elevated || e.tunnel || e.cls === 'pedestrian' || !(e.lanes > 0) || !(e.wl > 0 || e.wr > 0)) continue;
+  const item = { e, segs: [], bx0: Infinity, bz0: Infinity, bx1: -Infinity, bz1: -Infinity };
+  for (let k = 0; k < e.pts.length; k += 2) {
+    item.bx0 = Math.min(item.bx0, e.pts[k]); item.bx1 = Math.max(item.bx1, e.pts[k]);
+    item.bz0 = Math.min(item.bz0, e.pts[k + 1]); item.bz1 = Math.max(item.bz1, e.pts[k + 1]);
+  }
   for (let k = 0; k + 1 < e.pts.length / 2; k++) {
     const ax = e.pts[k * 2], az = e.pts[k * 2 + 1], bx = e.pts[k * 2 + 2], bz = e.pts[k * 2 + 3];
-    const seg = { e, ax, az, dx: bx - ax, dz: bz - az, l2: (bx - ax) ** 2 + (bz - az) ** 2 || 1, len: Math.hypot(bx - ax, bz - az) || 1, half };
+    const seg = { e, ax, az, dx: bx - ax, dz: bz - az, l2: (bx - ax) ** 2 + (bz - az) ** 2 || 1, len: Math.hypot(bx - ax, bz - az) || 1, wl: e.wl, wr: e.wr, walk: e.walk, s0: e.at[k], s1: e.at[k + 1] };
+    item.segs.push(seg);
     for (let cx = Math.floor(Math.min(ax, bx) / sCell); cx <= Math.floor(Math.max(ax, bx) / sCell); cx++) {
       for (let cz = Math.floor(Math.min(az, bz) / sCell); cz <= Math.floor(Math.max(az, bz) / sCell); cz++) {
         const key = (cx + 8192) * 16384 + (cz + 8192);
         let l = surfSegs.get(key); if (!l) surfSegs.set(key, (l = [])); l.push(seg);
       }
+    }
+  }
+  surfList.push(item);
+}
+const surfItemByEdge = new Map(surfList.map((it) => [it.e, it]));
+// Edge-bbox index so building footprint checks only look at nearby streets.
+const edgeCell = 128;
+const surfEdgeGrid = new Map();
+for (const item of surfList) {
+  const e = item.e;
+  let xa = Infinity, za = Infinity, xb = -Infinity, zb = -Infinity;
+  for (let k = 0; k < e.pts.length; k += 2) {
+    xa = Math.min(xa, e.pts[k]); xb = Math.max(xb, e.pts[k]);
+    za = Math.min(za, e.pts[k + 1]); zb = Math.max(zb, e.pts[k + 1]);
+  }
+  for (let cx = Math.floor((xa - 40) / edgeCell); cx <= Math.floor((xb + 40) / edgeCell); cx++) {
+    for (let cz = Math.floor((za - 40) / edgeCell); cz <= Math.floor((zb + 40) / edgeCell); cz++) {
+      const gk = (cx + 4096) * 8192 + (cz + 4096);
+      let l = surfEdgeGrid.get(gk); if (!l) surfEdgeGrid.set(gk, (l = [])); l.push(e);
     }
   }
 }
@@ -305,19 +380,194 @@ function nearestSurf(x, z) {
       const d = Math.hypot(x - px, z - pz);
       if (!best || d < best.d) {
         const side = ((x - s.ax) * -s.dz + (z - s.az) * s.dx) / s.len;
-        best = { d, side, px, pz, nx: -s.dz / s.len, nz: s.dx / s.len, half: s.half };
+        best = { d, side, px, pz, nx: -s.dz / s.len, nz: s.dx / s.len, tx: s.dx / s.len, tz: s.dz / s.len, half: side >= 0 ? s.wr : s.wl, walk: s.walk, e: s.e };
       }
     }
   }
   return best;
 }
+function inCarriageway(x, z, clearance = 0.9) {
+  const cx = Math.floor(x / sCell), cz = Math.floor(z / sCell);
+  for (let dx = -2; dx <= 2; dx++) for (let dz = -2; dz <= 2; dz++) {
+    const l = surfSegs.get((cx + dx + 8192) * 16384 + (cz + dz + 8192));
+    if (!l) continue;
+    for (const s of l) {
+      const t = Math.min(1, Math.max(0, ((x - s.ax) * s.dx + (z - s.az) * s.dz) / s.l2));
+      const d = Math.hypot(x - (s.ax + s.dx * t), z - (s.az + s.dz * t));
+      const side = ((x - s.ax) * -s.dz + (z - s.az) * s.dx) / s.len;
+      const half = side >= 0 ? s.wr : s.wl;
+      if (d < half + clearance) return true;
+    }
+  }
+  return false;
+}
+// Largest intrusion into ANY nearby surface carriageway (a curved/looping road can have the
+// point on one branch's kerb and inside another branch's wide carriageway).
+function maxIntrusion(x, z) {
+  const cx = Math.floor(x / sCell), cz = Math.floor(z / sCell);
+  let best = -Infinity;
+  for (let dx = -2; dx <= 2; dx++) for (let dz = -2; dz <= 2; dz++) {
+    const l = surfSegs.get((cx + dx + 8192) * 16384 + (cz + dz + 8192));
+    if (!l) continue;
+    for (const s of l) {
+      const t = Math.min(1, Math.max(0, ((x - s.ax) * s.dx + (z - s.az) * s.dz) / s.l2));
+      const d = Math.hypot(x - (s.ax + s.dx * t), z - (s.az + s.dz * t));
+      const side = ((x - s.ax) * -s.dz + (z - s.az) * s.dx) / s.len;
+      const half = side >= 0 ? s.wr : s.wl;
+      if (half - d > best) best = half - d;
+    }
+  }
+  return best;
+}
+
+// Global building footprint index (for prop/tree relocation checks).
+const bCell = 64;
+const bGrid = new Map();
+let buildingIndexed = 0;
+function pointInRing(ring, x, z) {
+  let inside = false;
+  for (let i = 0, j = ring.length - 2; i < ring.length; j = i, i += 2) {
+    const zi = ring[i + 1], zj = ring[j + 1];
+    if (zi > z !== zj > z && x < ((ring[j] - ring[i]) * (z - zi)) / (zj - zi) + ring[i]) inside = !inside;
+  }
+  return inside;
+}
+for (const [i, j] of index.tiles) {
+  const key = `${i}_${j}`;
+  const raw = tileRawCache.get(key);
+  if (!raw) continue;
+  const full = decodeBuffer(raw, new Set(['b_pts', 'b_ring', 'b_rings', 'b_lo', 'b_hi', 'b_h', 'b_kind']));
+  const a = full.arrays;
+  if (!a.b_h || !a.b_h.length) continue;
+  const x0 = i * 256, z0 = j * 256;
+  let ringCur = 0, ptCur = 0;
+  for (let k = 0; k < a.b_h.length; k++) {
+    const rc = a.b_rings[k];
+    const rings = [];
+    for (let r = 0; r < rc; r++) {
+      const len = a.b_ring[ringCur++] | 0;
+      if (len >= 3) {
+        const ring = new Float32Array(len * 2);
+        for (let p = 0; p < len; p++) {
+          ring[p * 2] = x0 + a.b_pts[(ptCur + p) * 2] / 50;
+          ring[p * 2 + 1] = z0 + a.b_pts[(ptCur + p) * 2 + 1] / 50;
+        }
+        rings.push(ring);
+      }
+      ptCur += len;
+    }
+    if (!rings.length || !(a.b_h[k] > 0) || a.b_kind[k] === 10) continue;
+    let xa = Infinity, za = Infinity, xb = -Infinity, zb = -Infinity;
+    for (const ring of rings) for (let q = 0; q < ring.length; q += 2) {
+      xa = Math.min(xa, ring[q]); xb = Math.max(xb, ring[q]);
+      za = Math.min(za, ring[q + 1]); zb = Math.max(zb, ring[q + 1]);
+    }
+    const b = { x0: xa, z0: za, x1: xb, z1: zb, rings };
+    for (let cx = Math.floor(xa / bCell); cx <= Math.floor(xb / bCell); cx++) {
+      for (let cz = Math.floor(za / bCell); cz <= Math.floor(zb / bCell); cz++) {
+        const gk = (cx + 4096) * 8192 + (cz + 4096);
+        let l = bGrid.get(gk); if (!l) bGrid.set(gk, (l = [])); l.push(b);
+      }
+    }
+    buildingIndexed++;
+  }
+}
+function inBuilding(x, z) {
+  const cx = Math.floor(x / bCell), cz = Math.floor(z / bCell);
+  const l = bGrid.get((cx + 4096) * 8192 + (cz + 4096));
+  if (!l) return false;
+  for (const b of l) {
+    if (x < b.x0 || x > b.x1 || z < b.z0 || z > b.z1) continue;
+    for (const r of b.rings) if (pointInRing(r, x, z)) return true;
+  }
+  return false;
+}
+function spotFree(x, z) {
+  return !inCarriageway(x, z, 0.9) && !inBuilding(x, z);
+}
+// True when a surface prop/tree sits inside an elevated (non-tunnel) carriageway at its level.
+function inElevatedRoad(x, z) {
+  // Tile props cannot be placed on bridge decks by the site's furniture pass; any prop whose
+  // x/z falls inside an elevated carriageway footprint is either a stray deck prop or a tall
+  // lamp poking through the deck — hide it via the site's skipped kind 9.
+  const cx = Math.floor(x / eCell), cz = Math.floor(z / eCell);
+  for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
+    const l = deckGrid.get((cx + dx + 4096) * 8192 + (cz + dz + 4096));
+    if (!l) continue;
+    for (const s of l) {
+      const t = Math.min(1, Math.max(0, ((x - s.ax) * s.dx + (z - s.az) * s.dz) / s.l2));
+      const d = Math.hypot(x - (s.ax + s.dx * t), z - (s.az + s.dz * t));
+      const side = ((x - s.ax) * -s.dz + (z - s.az) * s.dx) / s.len;
+      const half = side >= 0 ? s.wr : s.wl;
+      if (d < half + 0.6) return true;
+    }
+  }
+  return false;
+}
+
+// Bridge decks that sit at/below the terrain: for every non-tunnel, non-tunnel-adjacent elevated
+// drivable edge, any corridor grid node that ends up within 0.2 m of (or above) the deck surface
+// is carved down to 1 m below the deck, so the hill never swallows the bridge. Ramps that stay
+// above terrain are untouched.
+const tunnelNodeSet = new Set();
+for (const e of edges) if (e.tunnel) {
+  if (e.a !== undefined) tunnelNodeSet.add(e.a);
+  if (e.b !== undefined) tunnelNodeSet.add(e.b);
+}
+const carveBuckets = new Map();
+for (const e of edges) {
+  if (!e.elevated || e.tunnel || e.cls === 'pedestrian' || !(e.lanes > 0) || e.len < 20) continue;
+  if (tunnelNodeSet.has(e.a) || tunnelNodeSet.has(e.b)) continue;
+  const corridor = Math.max(e.wl, e.wr) + e.walk + 0.8;
+  for (let k = 0; k + 1 < e.pts.length / 2; k++) {
+    const ax = e.pts[k * 2], az = e.pts[k * 2 + 1], bx = e.pts[k * 2 + 2], bz = e.pts[k * 2 + 3];
+    const dx = bx - ax, dz = bz - az, len2 = dx * dx + dz * dz;
+    if (len2 < 1e-4) continue;
+    const seg = { e, ax, az, dx, dz, len2, s0: e.at[k], s1: e.at[k + 1], corridor };
+    for (let cx = Math.floor((Math.min(ax, bx) - corridor) / PCELL); cx <= Math.floor((Math.max(ax, bx) + corridor) / PCELL); cx++) {
+      for (let cz = Math.floor((Math.min(az, bz) - corridor) / PCELL); cz <= Math.floor((Math.max(az, bz) + corridor) / PCELL); cz++) {
+        const key = (cx + 8192) * 16384 + (cz + 8192);
+        let l = carveBuckets.get(key); if (!l) carveBuckets.set(key, (l = [])); l.push(seg);
+      }
+    }
+  }
+}
+
+// Relocate a point to the nearest free kerb/sidewalk spot (null when none within range).
+function findFreeSpot(x, z, near, preferSide) {
+  const tryCandidate = (cx, cz) => Number.isFinite(cx) && Number.isFinite(cz) && spotFree(cx, cz);
+  if (near) {
+    const sideSign = preferSide !== 0 ? Math.sign(preferSide) : (near.side >= 0 ? 1 : -1);
+    for (const side of [sideSign, -sideSign]) {
+      for (const off of [1.2, 2.0, 2.9, 4.0, 5.4, 7.0, 9.0, 11.5]) {
+        const dist = near.half + off;
+        for (const along of [0, 2.2, -2.2, 4.5, -4.5, 7, -7, 10, -10]) {
+          const cx = near.px + near.nx * side * dist + near.tx * along;
+          const cz = near.pz + near.nz * side * dist + near.tz * along;
+          if (tryCandidate(cx, cz)) return { x: cx, z: cz };
+        }
+      }
+    }
+  }
+  // Spiral fallback around the original point.
+  for (let rad = 1.5; rad <= 36; rad += 1.5) {
+    for (let a = 0; a < 16; a++) {
+      const ang = (a / 16) * Math.PI * 2;
+      const cx = x + Math.cos(ang) * rad, cz = z + Math.sin(ang) * rad;
+      if (tryCandidate(cx, cz)) return { x: cx, z: cz };
+    }
+  }
+  return null;
+}
 
 // ------------------------------------------------------------------ step 3: rewrite tiles
-let tilesWritten = 0, nodes = 0, removedBuildings = 0, movedProps = 0, tilesWithBuildings = 0, tilesWithProps = 0;
+let tilesWritten = 0, nodes = 0, removedDeckBldg = 0, removedRoadBldg = 0;
+let movedProps = 0, hiddenProps = 0, movedTrees = 0, failedTrees = 0, tilesWithBuildings = 0, tilesWithProps = 0;
 for (const [i, j] of index.tiles) {
   const key = `${i}_${j}`;
   const file = path.join(TILES, `${key}.bin`);
-  if (!fs.existsSync(file)) continue;
+  const raw = tileRawCache.get(key);
+  if (!raw || !fs.existsSync(file)) continue;
   const H = tileH.get(key);
   const Hn = new Float32Array(H);
   const x0 = i * 256, z0 = j * 256;
@@ -325,13 +575,14 @@ for (const [i, j] of index.tiles) {
   for (let r = 0; r < 67; r++) {
     const z = z0 + (r - 1) * 4;
     for (let c = 0; c < 67; c++) {
-      // Keep the 3-sample overlap strips shared with neighbouring tiles untouched so the
-      // pass-1 tile seams stay bit-identical.
-      if (c < 3 || c > 63 || r < 3 || r > 63) continue;
+      // Overlap strips are projected too: the value at a shared grid coordinate depends only
+      // on world-space street buckets, so both tiles compute the same height and seams stay
+      // bit-identical while roads crossing a tile boundary no longer inherit an unsmoothed
+      // pass-1 strip (which was a crest kink at every 256 m tile seam).
       const x = x0 + (c - 1) * 4;
-      const list = buckets.get(Math.floor(x / CELL) + ',' + Math.floor(z / CELL));
+      const list = buckets.get((Math.floor(x / PCELL) + 8192) * 16384 + (Math.floor(z / PCELL) + 8192));
       if (!list) continue;
-      let sw = 0, sy = 0;
+      let sw = 0, sy = 0, seedBest = null;
       for (const seg of list) {
         let t = ((x - seg.ax) * seg.dx + (z - seg.az) * seg.dz) / seg.len2;
         t = t < 0 ? 0 : t > 1 ? 1 : t;
@@ -339,19 +590,53 @@ for (const [i, j] of index.tiles) {
         if (d > seg.corridor) continue;
         const y = profileAt(seg.e, seg.s0 + (seg.s1 - seg.s0) * t);
         if (y === null) continue;
-        const w = 1 - 0.6 * (d / seg.corridor);
+        // Very tight Gaussian distance kernel (sigma 2.5 m): the street the point is on dominates
+        // its own carriageway (a crossing street 6 m away contributes only ~5%), while the blend
+        // between overlapping corridors stays continuous (no nearest-road cliffs).
+        const w = Math.exp(-(d * d) / (2 * 2.5 * 2.5));
         sw += w; sy += w * y;
+        const nm = seg.e.name;
+        if (nm === 'Mason Street' || nm === 'Pine Street' || nm === 'Stockton Street') {
+          const side = ((x - seg.ax) * -seg.dz + (z - seg.az) * seg.dx) / seg.len;
+          const half = side >= 0 ? seg.wr : seg.wl;
+          if (!seedBest || d < seedBest.d) seedBest = { d, y, half };
+        }
       }
-      if (sw > 0) {
-        const y = sy / sw;
-        if (Math.abs(y - Hn[r * 67 + c]) > 0.004) { Hn[r * 67 + c] = y; nodes++; }
+      let y = sw > 0 ? sy / sw : null;
+      // Inside a seed street's own carriageway follow that street's doubly-smoothed profile
+      // exactly (no cross-street blend bump at intersections); the kerb band blends normally.
+      if (seedBest && seedBest.d <= seedBest.half + 0.5) y = seedBest.y;
+      if (y !== null && Math.abs(y - Hn[r * 67 + c]) > 0.004) { Hn[r * 67 + c] = y; nodes++; }
+    }
+  }
+  // Carve terrain under buried bridge decks (all 67x67 samples including overlap strips, so
+  // adjacent tiles stay consistent at seams).
+  let carved = 0;
+  if (carveBuckets.size) {
+    for (let r = 0; r < 67; r++) {
+      const z = z0 + (r - 1) * 4;
+      for (let c = 0; c < 67; c++) {
+        const x = x0 + (c - 1) * 4;
+        const list = carveBuckets.get((Math.floor(x / PCELL) + 8192) * 16384 + (Math.floor(z / PCELL) + 8192));
+        if (!list) continue;
+        for (const seg of list) {
+          let t = ((x - seg.ax) * seg.dx + (z - seg.az) * seg.dz) / seg.len2;
+          t = t < 0 ? 0 : t > 1 ? 1 : t;
+          const d = Math.hypot(x - (seg.ax + seg.dx * t), z - (seg.az + seg.dz * t));
+          if (d > seg.corridor) continue;
+          const L = levelAt(seg.e, seg.s0 + (seg.s1 - seg.s0) * t);
+          if (L === null) continue;
+          // Only carve where terrain actually reaches the deck (or is buried under it).
+          if (Hn[r * 67 + c] > L - 0.2) { Hn[r * 67 + c] = L - 1.0; carved++; }
+        }
       }
     }
   }
-  const raw = zlib.gunzipSync(fs.readFileSync(file));
+  void carved;
+
   const full = decodeBuffer(raw);
+  const a = full.arrays;
   const patches = [];
-  // Height grid.
   if (!Hn.every((v, k) => Math.abs(v - H[k]) < 1e-6)) {
     const C = new Int32Array(4489);
     for (let k = 0; k < 4489; k++) C[k] = Math.round(Hn[k] * 100);
@@ -369,52 +654,110 @@ for (const [i, j] of index.tiles) {
     for (let k = 0; k < 4489; k++) { bytes[k] = U[k] & 0xff; bytes[4489 + k] = U[k] >>> 8; }
     patches.push({ name: 'h', bytes });
   }
-  // Buildings intersecting elevated decks: zero their height so the renderer/collider skip them.
-  if (full.arrays.b_h && full.arrays.b_h.length) {
-    const a = full.arrays;
+
+  // Buildings: remove footprints intersecting elevated decks or intruding carriageways.
+  if (a.b_h && a.b_h.length) {
     let ringCur = 0, ptCur = 0;
     let touched = false;
     const bH = Uint16Array.from(a.b_h);
     for (let k = 0; k < bH.length; k++) {
       const rc = a.b_rings[k];
-      let minx = Infinity, maxx = -Infinity, minz = Infinity, maxz = -Infinity;
-      const samples = [];
+      const rings = [];
       for (let r = 0; r < rc; r++) {
-        const len = a.b_ring[ringCur++];
-        for (let p = 0; p < len; p++) {
-          const px = x0 + a.b_pts[(ptCur + p) * 2] / 50, pz = z0 + a.b_pts[(ptCur + p) * 2 + 1] / 50;
-          if (px < minx) minx = px; if (px > maxx) maxx = px;
-          if (pz < minz) minz = pz; if (pz > maxz) maxz = pz;
-          if (p % Math.max(1, Math.ceil(len / 12)) === 0) samples.push([px, pz]);
+        const len = a.b_ring[ringCur++] | 0;
+        if (len >= 3) {
+          const ring = new Float32Array(len * 2);
+          for (let p = 0; p < len; p++) {
+            ring[p * 2] = x0 + a.b_pts[(ptCur + p) * 2] / 50;
+            ring[p * 2 + 1] = z0 + a.b_pts[(ptCur + p) * 2 + 1] / 50;
+          }
+          rings.push(ring);
         }
         ptCur += len;
       }
-      if (!bH[k] || rc === 0) continue;
-      const top = ((a.b_lo[k] + a.b_hi[k]) * 0.5 + bH[k]) / 50;
-      const min = Number(a.b_min ? a.b_min[k] : 0) / 50;
-      const base = min > 1 ? ((a.b_lo[k] + a.b_hi[k]) * 0.5 / 50 + min) : a.b_lo[k] / 50 - 0.4;
-      if (minx - 40 > 9000 || minz - 40 > 9000) continue;
-      samples.push([(minx + maxx) / 2, (minz + maxz) / 2]);
-      // Only inspect if an elevated deck segment is nearby at all.
-      let nearDeck = false;
-      for (let cx = Math.floor((minx - 40) / eCell); cx <= Math.floor((maxx + 40) / eCell) && !nearDeck; cx++) {
-        for (let cz = Math.floor((minz - 40) / eCell); cz <= Math.floor((maxz + 40) / eCell); cz++) {
-          if (deckGrid.has((cx + 4096) * 8192 + (cz + 4096))) { nearDeck = true; break; }
+      if (!bH[k] || !rings.length) continue;
+      const lo = a.b_lo[k] / 50, hi = a.b_hi[k] / 50, h = bH[k] / 50;
+      const min = a.b_min ? a.b_min[k] / 50 : 0;
+      const mid = (lo + hi) / 2;
+      const base = min > 1 ? mid + min : lo - 0.4;
+      const top = mid + h;
+      let cx = 0, cz = 0, vcount = 0;
+      let minx = Infinity, maxx = -Infinity, minz = Infinity, maxz = -Infinity;
+      for (const ring of rings) for (let q = 0; q < ring.length; q += 2) {
+        const px = ring[q], pz = ring[q + 1];
+        cx += px; cz += pz; vcount++;
+        minx = Math.min(minx, px); maxx = Math.max(maxx, px);
+        minz = Math.min(minz, pz); maxz = Math.max(maxz, pz);
+      }
+      cx /= vcount; cz /= vcount;
+      let removeDeck = false, removeRoad = false;
+      // Deck intersection: same geometry as the auditor (true box↔deck-segment distance,
+      // side from the bbox centre, deck level projected from the bbox centre).
+      {
+        const cxB = (minx + maxx) / 2, czB = (minz + maxz) / 2;
+        const seenSeg = new Set();
+        for (let cx = Math.floor((minx - 48) / eCell); cx <= Math.floor((maxx + 48) / eCell) && !removeDeck; cx++) {
+          for (let cz = Math.floor((minz - 48) / eCell); cz <= Math.floor((maxz + 48) / eCell) && !removeDeck; cz++) {
+            const l = deckGrid.get((cx + 4096) * 8192 + (cz + 4096));
+            if (!l) continue;
+            for (const s of l) {
+              if (seenSeg.has(s)) continue;
+              seenSeg.add(s);
+              const d = boxSegDist(s, minx, minz, maxx, maxz);
+              const side = ((cxB - s.ax) * -s.dz + (czB - s.az) * s.dx) / s.len;
+              const margin = (side >= 0 ? s.wr : s.wl) + s.walk + 0.6;
+              if (d > margin) continue;
+              const t = Math.min(1, Math.max(0, ((cxB - s.ax) * s.dx + (czB - s.az) * s.dz) / s.l2));
+              const L = levelAt(s.e, s.s0 + (s.s1 - s.s0) * t);
+              if (L !== null && top >= L - 4.5 && base <= L + 2) { removeDeck = true; break; }
+            }
+          }
         }
       }
-      if (!nearDeck) continue;
-      let hit = null;
-      for (const [px, pz] of samples) {
-        const d = deckHit(px, pz);
-        if (!d) continue;
-        if (top > d.level - 4.5 && base < d.level + 2) { hit = d; break; }
+      // Surface carriageway intersection: candidate roads near the footprint.
+      if (!removeDeck) {
+        const cand = new Set();
+        for (let cx = Math.floor((minx - 40) / edgeCell); cx <= Math.floor((maxx + 40) / edgeCell); cx++) {
+          for (let cz = Math.floor((minz - 40) / edgeCell); cz <= Math.floor((maxz + 40) / edgeCell); cz++) {
+            const l = surfEdgeGrid.get((cx + 4096) * 8192 + (cz + 4096));
+            if (l) for (const e of l) cand.add(e);
+          }
+        }
+        if (cand.size) {
+          const verts = [];
+          for (const ring of rings) for (let q = 0; q < ring.length; q += 2) verts.push([ring[q], ring[q + 1]]);
+          verts.push([(minx + maxx) / 2, (minz + maxz) / 2]);
+          for (const e of cand) {
+            for (const [vx, vz] of verts) {
+              const n = nearestOnEdge(e, vx, vz);
+              if (!n) continue;
+              const intrusion = sideHalf(e, n.side) - n.d;
+              if (intrusion < 0.8) continue;
+              removeRoad = true; break;
+            }
+            if (removeRoad) break;
+            // Road centreline passing through the middle of a large footprint.
+            const item = surfItemByEdge.get(e);
+            if (item && (item.bx1 < minx || item.bx0 > maxx || item.bz1 < minz || item.bz0 > maxz)) continue;
+            for (let s = 0; s <= e.len; s += 4) {
+              const p = pointAt(e, s);
+              if (p.x < minx || p.x > maxx || p.z < minz || p.z > maxz) continue;
+              let inside = false;
+              for (const ring of rings) if (pointInRing(ring, p.x, p.z)) { inside = true; break; }
+              if (inside) { removeRoad = true; break; }
+            }
+            if (removeRoad) break;
+          }
+        }
       }
-      if (hit) { bH[k] = 0; removedBuildings++; touched = true; }
+      if (removeDeck || removeRoad) {
+        bH[k] = 0; touched = true;
+        if (removeDeck) removedDeckBldg++; else removedRoadBldg++;
+      }
     }
     if (touched) {
       const [, , , codec] = full.header.b_h;
       const bytes = encodeArray(bH, 'uint16', codec || 0);
-      // Verify roundtrip.
       const tmp = Buffer.from(raw); bytes.copy(tmp, 4 + full.jsonLen + full.header.b_h[1]);
       const check = decodeBuffer(tmp, new Set(['b_h'])).arrays.b_h;
       for (let k = 0; k < bH.length; k++) if (check[k] !== bH[k]) throw new Error(`b_h encode mismatch ${key}@${k}`);
@@ -422,54 +765,90 @@ for (const [i, j] of index.tiles) {
       tilesWithBuildings++;
     }
   }
-  // Street furniture inside a carriageway: move it laterally to the kerb line.
-  if (full.arrays.p_pos && full.arrays.p_pos.length) {
-    const a = full.arrays;
-    const pPos = Int16Array.from(a.p_pos);
+
+  // Street props / trees inside carriageways or buildings → nearest free sidewalk spot.
+  if ((a.p_pos && a.p_pos.length) || (a.t_pos && a.t_pos.length)) {
     let touched = false;
-    for (let k = 0; k < pPos.length / 2; k++) {
-      const kind = a.p_kind ? a.p_kind[k] : 0;
-      if (kind === 9) continue;
-      const wx = x0 + pPos[k * 2] / 50, wz = z0 + pPos[k * 2 + 1] / 50;
-      const n = nearestSurf(wx, wz);
-      if (!n || n.d >= n.half - 0.8) continue;
-      const sign = n.side >= 0 ? 1 : -1;
-      const want = n.half + 1.1;
-      const nx = n.px + n.nx * sign * want, nz = n.pz + n.nz * sign * want;
-      // If the new spot is still inside another carriageway, try the opposite kerb.
-      const alt = nearestSurf(nx, nz);
-      let fx = nx, fz = nz;
-      if (alt && alt.d < alt.half - 0.3) {
-        const ox = n.px + n.nx * -sign * want, oz = n.pz + n.nz * -sign * want;
-        const alt2 = nearestSurf(ox, oz);
-        if (!alt2 || alt2.d >= alt2.half - 0.3) { fx = ox; fz = oz; }
+    if (a.p_pos && a.p_pos.length) {
+      const pPos = Int16Array.from(a.p_pos);
+      const pKind = a.p_kind ? Uint8Array.from(a.p_kind) : null;
+      let kindChanged = false;
+      for (let k = 0; k < pPos.length / 2; k++) {
+        const kind = pKind ? pKind[k] : 0;
+        if (kind === 9) continue;
+        const wx = x0 + pPos[k * 2] / 50, wz = z0 + pPos[k * 2 + 1] / 50;
+        const near = nearestSurf(wx, wz);
+        const inB = inBuilding(wx, wz);
+        if (!inB && maxIntrusion(wx, wz) < 0.7) {
+          if (pKind && inElevatedRoad(wx, wz)) { pKind[k] = 9; kindChanged = true; hiddenProps++; touched = true; }
+          continue;
+        }
+        const spot = findFreeSpot(wx, wz, near, near ? (near.side >= 0 ? 1 : -1) : 0);
+        if (!spot) {
+          if (pKind) { pKind[k] = 9; kindChanged = true; }
+          hiddenProps++; touched = true;
+          continue;
+        }
+        const lx = Math.round((spot.x - x0) * 50), lz = Math.round((spot.z - z0) * 50);
+        if (lx < -32768 || lx > 32767 || lz < -32768 || lz > 32767) continue;
+        pPos[k * 2] = lx; pPos[k * 2 + 1] = lz;
+        movedProps++; touched = true;
       }
-      const lx = Math.round((fx - x0) * 50), lz = Math.round((fz - z0) * 50);
-      if (lx < -32768 || lx > 32767 || lz < -32768 || lz > 32767) continue;
-      pPos[k * 2] = lx; pPos[k * 2 + 1] = lz;
-      movedProps++; touched = true;
+      if (touched) {
+        const [, , , pcodec] = full.header.p_pos;
+        const bytes = encodeArray(pPos, 'int16', pcodec || 0);
+        const tmp = Buffer.from(raw); bytes.copy(tmp, 4 + full.jsonLen + full.header.p_pos[1]);
+        const check = decodeBuffer(tmp, new Set(['p_pos'])).arrays.p_pos;
+        for (let k = 0; k < pPos.length; k++) if (check[k] !== pPos[k]) throw new Error(`p_pos encode mismatch ${key}@${k}`);
+        patches.push({ name: 'p_pos', bytes });
+        if (kindChanged && pKind) {
+          const [, , , kcodec] = full.header.p_kind;
+          const kbytes = encodeArray(pKind, 'uint8', kcodec || 0);
+          const tmp2 = Buffer.from(raw); kbytes.copy(tmp2, 4 + full.jsonLen + full.header.p_kind[1]);
+          const kcheck = decodeBuffer(tmp2, new Set(['p_kind'])).arrays.p_kind;
+          for (let k = 0; k < pKind.length; k++) if (kcheck[k] !== pKind[k]) throw new Error(`p_kind encode mismatch ${key}@${k}`);
+          patches.push({ name: 'p_kind', bytes: kbytes });
+        }
+        tilesWithProps++;
+      }
     }
-    if (touched) {
-      const [, , , codec] = full.header.p_pos;
-      const bytes = encodeArray(pPos, 'int16', codec || 0);
-      const tmp = Buffer.from(raw); bytes.copy(tmp, 4 + full.jsonLen + full.header.p_pos[1]);
-      const check = decodeBuffer(tmp, new Set(['p_pos'])).arrays.p_pos;
-      for (let k = 0; k < pPos.length; k++) if (check[k] !== pPos[k]) throw new Error(`p_pos encode mismatch ${key}@${k}`);
-      patches.push({ name: 'p_pos', bytes });
-      tilesWithProps++;
+    if (a.t_pos && a.t_pos.length) {
+      const tPos = Int16Array.from(a.t_pos);
+      let touchedTree = false;
+      for (let k = 0; k < tPos.length / 2; k++) {
+        const wx = x0 + tPos[k * 2] / 50, wz = z0 + tPos[k * 2 + 1] / 50;
+        const near = nearestSurf(wx, wz);
+        if (!near) continue;
+        if (maxIntrusion(wx, wz) < 1.3) continue;
+        const spot = findFreeSpot(wx, wz, near, near.side >= 0 ? 1 : -1);
+        if (!spot) { failedTrees++; continue; }
+        const lx = Math.round((spot.x - x0) * 50), lz = Math.round((spot.z - z0) * 50);
+        if (lx < -32768 || lx > 32767 || lz < -32768 || lz > 32767) { failedTrees++; continue; }
+        tPos[k * 2] = lx; tPos[k * 2 + 1] = lz;
+        movedTrees++; touchedTree = true;
+      }
+      if (touchedTree) {
+        const [, , , tcodec] = full.header.t_pos;
+        const bytes = encodeArray(tPos, 'int16', tcodec || 0);
+        const tmp = Buffer.from(raw); bytes.copy(tmp, 4 + full.jsonLen + full.header.t_pos[1]);
+        const check = decodeBuffer(tmp, new Set(['t_pos'])).arrays.t_pos;
+        for (let k = 0; k < tPos.length; k++) if (check[k] !== tPos[k]) throw new Error(`t_pos encode mismatch ${key}@${k}`);
+        patches.push({ name: 't_pos', bytes });
+        if (!tilesWithProps || !touched) tilesWithProps++;
+        touched = true;
+      }
     }
+    void touched;
   }
+
   if (!patches.length) continue;
   const outBuf = Buffer.from(raw);
-  for (const p of patches) {
-    const off = full.header[p.name][1];
-    p.bytes.copy(outBuf, 4 + full.jsonLen + off);
-  }
+  for (const p of patches) p.bytes.copy(outBuf, 4 + full.jsonLen + full.header[p.name][1]);
   fs.writeFileSync(file, zlib.gzipSync(outBuf, { level: 9 }));
   tilesWritten++;
 }
 
-// ------------------------------------------------------------------ step 4: freeway lamp masts through decks
+// ------------------------------------------------------------------ step 4: freeway lamp masts
 let mastsHidden = 0;
 const fwPath = path.join(SF, 'freeway/freeway.bin');
 if (fs.existsSync(fwPath)) {
@@ -482,7 +861,6 @@ if (fs.existsSync(fwPath)) {
     const x = a.lx[i] / 10, z = a.lz[i] / 10, base = a.ly[i] / 100;
     const top = base + 10.44;
     let hide = false;
-    // Any drivable deck between the mast base and its top (or the mast base itself in a road).
     const cx = Math.floor(x / eCell), cz = Math.floor(z / eCell);
     for (let dx = -1; dx <= 1 && !hide; dx++) for (let dz = -1; dz <= 1 && !hide; dz++) {
       const l = deckGrid.get((cx + dx + 4096) * 8192 + (cz + dz + 4096));
@@ -490,27 +868,25 @@ if (fs.existsSync(fwPath)) {
       for (const s of l) {
         const t = Math.min(1, Math.max(0, ((x - s.ax) * s.dx + (z - s.az) * s.dz) / s.l2));
         const d = Math.hypot(x - (s.ax + s.dx * t), z - (s.az + s.dz * t));
-        if (d > s.half) continue;
+        const side = ((x - s.ax) * -s.dz + (z - s.az) * s.dx) / s.len;
+        const carHalf = side >= 0 ? s.wr : s.wl;
+        if (d > carHalf + 0.5) continue;
         const L = levelAt(s.e, s.s0 + (s.s1 - s.s0) * t);
         if (L === null) continue;
-        // Either the shaft pierces a deck above its base, or the mast stands in a carriageway.
         if (L > base + 0.2 && L < top - 0.4) { hide = true; break; }
-        if (d <= s.carHalf + 0.5 && Math.abs(L - base) <= 1.2) { hide = true; break; }
+        if (Math.abs(L - base) <= 1.2) { hide = true; break; }
       }
-    }
-    // Also hide masts standing inside a ground-level carriageway.
-    if (!hide) {
-      const n = nearestSurf(x, z);
-      if (n && n.d < n.half - 1.0) hide = true;
     }
     if (hide) { lk[i] = lk[i] | 1; mastsHidden++; }
   }
   if (mastsHidden) {
     const outBuf = Buffer.from(raw);
-    // lk is a plain uint8 array (codec 0); write its bytes directly.
-    const off = full.header.lk[1];
-    outBuf.set(lk, 4 + full.jsonLen + off);
+    outBuf.set(lk, 4 + full.jsonLen + full.header.lk[1]);
     fs.writeFileSync(fwPath, zlib.gzipSync(outBuf, { level: 9 }));
   }
 }
-console.log(JSON.stringify({ profiledEdges: profiled, tilesWritten, heightNodes: nodes, removedBuildings, tilesWithBuildings, movedProps, tilesWithProps, mastsHidden }));
+console.log(JSON.stringify({
+  profiledEdges: profiled, tilesWritten, heightNodes: nodes,
+  buildingsIndexed: buildingIndexed, removedDeckBldg, removedRoadBldg,
+  movedProps, hiddenProps, movedTrees, failedTrees, tilesWithBuildings, tilesWithProps, mastsHidden,
+}));

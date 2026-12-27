@@ -69,15 +69,16 @@ assert.equal(hashId('a', 1), hashId('a', 1));
   assert.equal(hit.class, 'road-bump');
 }
 
-// A sharp vertical-jerk kink (grade changes by >0.25 over 6 m) is flagged even with a wide span.
+// A smaller 0.25 m, ~3 m short-wavelength kink is still flagged (residual > 0.12 m, span < 8 m).
 {
-  const kink = (x) => (x < 60 ? -0.05 * x : -3 - 0.35 * (x - 60));
+  const hill = (x) => 40 - 0.0015 * (x - 60) ** 2;
+  const kink = (x) => hill(x) + 0.25 * Math.exp(-(((x - 40) / 1.2) ** 2));
   const site = makeSite({
     edges: [makeRoad('kink', [0, 0, 120, 0])],
     groundAt: (x) => ({ height: kink(x), type: 'ROAD' }),
   });
   const flags = auditRoadBumps(site);
-  assert.ok(flags.some((f) => f.subtype === 'crest-kink' && Math.abs(f.position.x - 60) < 8), 'kink should be flagged');
+  assert.ok(flags.some((f) => f.subtype === 'crest-kink' && Math.abs(f.position.x - 40) < 8), 'small kink should be flagged');
 }
 
 // Multi-level overlap: when the ground query at the lower road snaps up to the deck above it,

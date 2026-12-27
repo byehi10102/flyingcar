@@ -109,10 +109,14 @@ export interface AuditSite {
   hunting: boolean;
   /** Level-aware ground query exposed by the city provider. */
   groundAt(x: number, z: number, y: number): { height: number; type: string };
+  /** Raw terrain height (ignoring bridge decks), when the city exposes it. */
+  terrainAt?(x: number, z: number): { height: number; type: string };
   inside(x: number, z: number, y: number): boolean;
   collide(x: number, z: number, radius: number, y0: number, y1: number): boolean;
   /** False when the city has not streamed collision data for this x/z (whole-city audits skip it). */
   collidable?(x: number, z: number): boolean;
+  /** True when detailed (LOD 0/1) terrain tiles are streamed here; far terrain is coarse. */
+  detailedAt?(x: number, z: number): boolean;
   edgeName(x: number, z: number): string | undefined;
   spawn: { x: number; y: number; z: number; heading: number };
   note: string;

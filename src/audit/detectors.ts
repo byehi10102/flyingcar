@@ -99,14 +99,21 @@ export class SegIndex {
       for (const s of list) {
         if (seen.has(s)) continue;
         seen.add(s);
-        // Closest point on the segment to the query box.
-        const qx = Math.min(x1, Math.max(x0, (s.ax + s.bx) / 2));
-        const qz = Math.min(z1, Math.max(z0, (s.az + s.bz) / 2));
-        const t = s.l2 ? Math.min(1, Math.max(0, ((qx - s.ax) * s.dx + (qz - s.az) * s.dz) / s.l2)) : 0;
-        const px = s.ax + s.dx * t, pz = s.az + s.dz * t;
-        const d = Math.hypot(qx - px, qz - pz);
+        // True distance between the segment and the axis-aligned query box: min over
+        // segment-endpoint→box and box-corner→segment pairs (exact for a convex box/segment).
+        const distPointBox = (px: number, pz: number) => Math.hypot(Math.max(x0 - px, 0, px - x1), Math.max(z0 - pz, 0, pz - z1));
+        const distPointSeg = (px: number, pz: number) => {
+          const t = s.l2 ? Math.min(1, Math.max(0, ((px - s.ax) * s.dx + (pz - s.az) * s.dz) / s.l2)) : 0;
+          return Math.hypot(px - (s.ax + s.dx * t), pz - (s.az + s.dz * t));
+        };
+        let d = Math.min(distPointBox(s.ax, s.az), distPointBox(s.bx, s.bz));
+        for (const [cx, cz] of [[x0, z0], [x1, z0], [x0, z1], [x1, z1]]) d = Math.min(d, distPointSeg(cx, cz));
         if (d > r) continue;
-        cb({ e: s.e, d, side: 0, s: s.s0 + (s.s1 - s.s0) * t, x: px, z: pz, dx: s.dx, dz: s.dz, t });
+        const bx = (x0 + x1) / 2, bz = (z0 + z1) / 2;
+        const t = s.l2 ? Math.min(1, Math.max(0, ((bx - s.ax) * s.dx + (bz - s.az) * s.dz) / s.l2)) : 0;
+        const px = s.ax + s.dx * t, pz = s.az + s.dz * t;
+        const side = ((bx - s.ax) * -s.dz + (bz - s.az) * s.dx) / s.len;
+        cb({ e: s.e, d, side, s: s.s0 + (s.s1 - s.s0) * t, x: px, z: pz, dx: s.dx, dz: s.dz, t });
       }
     }
   }
@@ -131,8 +138,20 @@ function levelOf(e: AuditRoad, s: number): number | null {
   return e.elevated ? e.levelAt(s) : null;
 }
 
+/**
+ * Half-width on the side of the centerline a point falls on. The signed side normal (-dz, dx)
+ * points right in the game frame (x east, z south), which is the site's `wr` side; side < 0 is wl.
+ */
+export function sideHalf(e: AuditRoad, side: number): number {
+  return side >= 0 ? e.halfR : e.halfL;
+}
+
+function terrainOf(site: AuditSite, x: number, z: number): { height: number; type: string } {
+  return site.terrainAt ? site.terrainAt(x, z) : site.groundAt(x, z, -1e9);
+}
+
 function surfaceLevel(site: AuditSite, x: number, z: number): number {
-  return site.groundAt(x, z, -1e9).height;
+  return terrainOf(site, x, z).height;
 }
 
 function flag(
@@ -170,21 +189,26 @@ export function auditRoadBumps(site: AuditSite, progress?: (m: string) => void):
     let water = 0;
     for (let i = 0; i <= n; i++) {
       const p = pointAlong(e, i);
-      const g = site.groundAt(p.x, p.z, -1e9);
+      const g = terrainOf(site, p.x, p.z);
       if (g.type === 'WATER') water++;
       ys[i] = g.height;
     }
     if (water > n * 0.2) continue;
-    // 41 m low-pass (30-50 m window per spec).
+    // 41 m low-pass (30-50 m window per spec). Edge samples are mirror-extended so the
+    // truncated window does not print a fake residual at the start/end of a straight slope.
     const W = 20;
+    const mirror = (k: number) => k < 0 ? 2 * ys[0] - ys[Math.min(n, -k)] : k > n ? 2 * ys[n] - ys[Math.max(0, 2 * n - k)] : ys[k];
     const res = new Float32Array(n + 1);
     for (let i = 0; i <= n; i++) {
-      let sum = 0, c = 0;
-      for (let k = Math.max(0, i - W); k <= Math.min(n, i + W); k++) { sum += ys[k]; c++; }
-      res[i] = ys[i] - sum / c;
+      let sum = 0;
+      for (let k = i - W; k <= i + W; k++) sum += mirror(k);
+      res[i] = ys[i] - sum / (2 * W + 1);
     }
     const buckets = new Map<number, { i: number; v: number; fwhm: number; curv: number }>();
-    for (let i = 2; i < n - 1; i++) {
+    // Ignore the first/last smoothing-window length: graph edges end at block junctions where
+    // a one-sided window or mirror extension cannot distinguish a real bump from the hill's
+    // own curvature.
+    for (let i = W + 4; i < n - W - 4; i++) {
       const v = res[i];
       if (Math.abs(v) < 0.12) continue;
       if (Math.abs(v) < Math.abs(res[i - 1]) || Math.abs(v) < Math.abs(res[i + 1])) continue;
@@ -194,10 +218,9 @@ export function auditRoadBumps(site: AuditSite, progress?: (m: string) => void):
       const fwhm = r - l;
       let curv = 0;
       for (let k = Math.max(1, i - 2); k <= Math.min(n - 1, i + 2); k++) curv = Math.max(curv, Math.abs(ys[k + 1] - 2 * ys[k] + ys[k - 1]));
-      // Short-wavelength bump (<8 m residual span) or a sharp vertical-jerk grade change.
-      const gb = (ys[i] - ys[Math.max(0, i - 6)]) / Math.max(1, i - Math.max(0, i - 6));
-      const ga = (ys[Math.min(n, i + 6)] - ys[i]) / Math.max(1, Math.min(n, i + 6) - i);
-      if (fwhm > 8 && Math.abs(ga - gb) < 0.25) continue;
+      // Short-wavelength bump only: a residual peak whose span (FWHM) is < 8 m. Genuine hill
+      // crests have residuals spread over tens of metres and must never be flagged.
+      if (fwhm > 8) continue;
       const bucket = Math.round(i / 24);
       const prev = buckets.get(bucket);
       if (!prev || Math.abs(v) > Math.abs(prev.v)) buckets.set(bucket, { i, v, fwhm, curv });
@@ -215,24 +238,26 @@ export function auditRoadBumps(site: AuditSite, progress?: (m: string) => void):
         `Short-wavelength road elevation kink: ${hit.v.toFixed(2)} m residual over a ${hit.fwhm} m span (41 m low-pass). Real hill grade preserved; the crest has a local speed-bump kink.`));
     }
   }
-  // Width variance outliers vs the same street's median.
+  // Width variance outliers vs the same street's median (total carriageway width = wl + wr).
+  const widthOf = (e: AuditRoad) => e.halfL + e.halfR;
   const byName = new Map<string, AuditRoad[]>();
-  for (const e of site.edges) if (e.name && e.half > 0 && !e.elevated) {
+  for (const e of site.edges) if (e.name && widthOf(e) > 0 && !e.elevated) {
     let l = byName.get(e.name); if (!l) byName.set(e.name, (l = [])); l.push(e);
   }
   for (const [name, list] of byName) {
     if (list.length < 4) continue;
-    const halves = list.map((e) => e.half).sort((a, b) => a - b);
-    const med = halves[halves.length >> 1];
-    if (med < 2) continue;
+    const widths = list.map(widthOf).sort((a, b) => a - b);
+    const med = widths[widths.length >> 1];
+    if (med < 4) continue;
     for (const e of list) {
-      const diff = Math.abs(e.half - med);
-      if (diff > Math.max(5, med * 0.75)) {
+      const w = widthOf(e);
+      const diff = Math.abs(w - med) / 2;
+      if (diff > Math.max(5, (med / 2) * 0.75)) {
         const p = pointAlong(e, e.len / 2);
         out.push(flag(site, 'road-bump', 'width-outlier', diff > 6 ? 'high' : 'medium',
           p.x, (levelOf(e, e.len / 2) ?? surfaceLevel(site, p.x, p.z)), p.z, Math.atan2(-p.dx, -p.dz), name,
-          { width: +(e.half * 2).toFixed(1), medianWidth: +(med * 2).toFixed(1), diff: +diff.toFixed(1), edge: e.id },
-          `Road width outlier on ${name}: ${(e.half * 2).toFixed(1)} m vs street median ${(med * 2).toFixed(1)} m.`));
+          { width: +w.toFixed(1), medianWidth: +med.toFixed(1), diff: +diff.toFixed(1), edge: e.id },
+          `Road width outlier on ${name}: ${w.toFixed(1)} m vs street median ${med.toFixed(1)} m.`));
       }
     }
   }
@@ -280,7 +305,7 @@ export function auditRoadGraph(site: AuditSite): AuditFlag[] {
     }
     // deg === 1: dangling end checks.
     const v = list[0];
-    const terr = site.groundAt(v.x, v.z, -1e9);
+    const terr = terrainOf(site, v.x, v.z);
     if (v.elevated && v.lvl - terr.height > 2.0 && terr.type !== 'WATER') {
       out.push(flag(site, 'road-graph', 'dangling-elevated', 'high', v.x, v.lvl, v.z, v.heading, v.e.name,
         { deckY: +v.lvl.toFixed(2), groundY: +terr.height.toFixed(2), drop: +(v.lvl - terr.height).toFixed(2), edge: v.e.id },
@@ -397,16 +422,18 @@ export function auditProps(site: AuditSite, roads: SegIndex): AuditFlag[] {
     if (p.x < -9000 || p.x > 12000 || p.z < -12000 || p.z > 12000) continue;
     const isMast = p.kind === 'freeway-mast';
     const isTree = p.kind === 'tree';
-    const candidates: Array<{ e: AuditRoad; d: number; s: number; level: number; side: number }> = [];
-    roads.near(p.x, p.z, 26, (h) => {
+    const candidates: Array<{ e: AuditRoad; d: number; s: number; level: number; side: number; half: number }> = [];
+    roads.near(p.x, p.z, 36, (h) => {
+      // Tile props/trees stand on the surface; a tunnel bore below the hill is not their road.
+      if (h.e.tunnel) return;
       const lvl = levelOf(h.e, h.s);
-      candidates.push({ e: h.e, d: h.d, s: h.s, level: lvl ?? NaN, side: h.side });
+      candidates.push({ e: h.e, d: h.d, s: h.s, level: lvl ?? NaN, side: h.side, half: sideHalf(h.e, h.side) });
     });
     if (!candidates.length) continue;
     candidates.sort((a, b) => a.d - b.d);
     let groundH = NaN;
     const propGround = () => {
-      if (Number.isNaN(groundH)) groundH = site.groundAt(p.x, p.z, -1e9).height;
+      if (Number.isNaN(groundH)) groundH = terrainOf(site, p.x, p.z).height;
       return groundH;
     };
     for (const c of candidates) if (Number.isNaN(c.level)) c.level = propGround();
@@ -416,25 +443,25 @@ export function auditProps(site: AuditSite, roads: SegIndex): AuditFlag[] {
     if (!isTree) {
       let through: { c: typeof candidates[number]; clearance: number } | null = null;
       for (const c of candidates) {
-        if (c.d > c.e.half + 0.6) continue;
+        if (c.d > c.half + 0.6) continue;
         const clearance = c.level - baseY;
         if (c.level > baseY + 0.2 && c.level < topY - 0.4) { through = { c, clearance }; break; }
       }
       if (through) {
         clusterFlag(isMast ? 'lamp-through-deck' : 'prop-through-deck', 'high', p.x, through.c.level, p.z,
           through.c.e.name || site.edgeName(p.x, p.z),
-          { prop: p.kind, baseY: +baseY.toFixed(2), topY: +topY.toFixed(2), deckY: +through.c.level.toFixed(2), clearance_m: +through.clearance.toFixed(2), distToCenter: +through.c.d.toFixed(2), roadHalf: +through.c.e.half.toFixed(1), edge: through.c.e.id },
+          { prop: p.kind, baseY: +baseY.toFixed(2), topY: +topY.toFixed(2), deckY: +through.c.level.toFixed(2), clearance_m: +through.clearance.toFixed(2), distToCenter: +through.c.d.toFixed(2), roadHalf: +(through.c.half * 2).toFixed(1), edge: through.c.e.id },
           `${isMast ? 'Bridge/freeway lamp mast' : 'Prop'} based at ${baseY.toFixed(1)} m pokes ${(topY - through.c.level).toFixed(1)} m through the ${through.c.e.name || 'bridge'} deck at ${through.c.level.toFixed(1)} m, standing in the roadway.`, isMast ? 12 : 20);
         continue;
       }
     }
     // 2. Prop / mast standing well inside a carriageway at its own level (curb margin 1 m).
-    const own = candidates.find((c) => c.d < c.e.half - 1.0 && Math.abs(c.level - baseY) < 1.5);
+    const own = candidates.find((c) => c.d < c.half - 1.0 && Math.abs(c.level - baseY) < 1.5);
     if (own) {
-      if (isTree && own.e.half - own.d < 2.0) continue;
+      if (isTree && own.half - own.d < 2.0) continue;
       clusterFlag('prop-in-road', 'high', p.x, own.level, p.z, own.e.name,
-        { prop: p.kind, distToCenter: +own.d.toFixed(2), roadHalf: +own.e.half.toFixed(2), intrusion_m: +(own.e.half - own.d).toFixed(1), edge: own.e.id },
-        `${p.kind} stands ${own.d.toFixed(1)} m from the road centerline inside a ${(own.e.half * 2).toFixed(1)} m carriageway.`);
+        { prop: p.kind, distToCenter: +own.d.toFixed(2), roadHalf: +(own.half * 2).toFixed(1), intrusion_m: +(own.half - own.d).toFixed(1), edge: own.e.id },
+        `${p.kind} stands ${own.d.toFixed(1)} m from the road centerline inside a ${(own.half * 2).toFixed(1)} m carriageway.`);
       continue;
     }
     // 3. Non-tree prop inside a building footprint.
@@ -470,7 +497,7 @@ export function auditProps(site: AuditSite, roads: SegIndex): AuditFlag[] {
           const key = `${Math.round((p.x + q.x) / 2 / 12)}_${Math.round((p.z + q.z) / 2 / 12)}`;
           if (seenPair.has(key)) continue;
           seenPair.add(key);
-          out.push(flag(site, 'prop-placement', 'prop-overlap', 'low', (p.x + q.x) / 2, site.groundAt(p.x, p.z, -1e9).height, (p.z + q.z) / 2, 0, site.edgeName(p.x, p.z),
+          out.push(flag(site, 'prop-placement', 'prop-overlap', 'low', (p.x + q.x) / 2, terrainOf(site, p.x, p.z).height, (p.z + q.z) / 2, 0, site.edgeName(p.x, p.z),
             { distance_m: +d.toFixed(2), a: p.kind, b: q.kind },
             `Two props (${p.kind}, ${q.kind}) intersect within ${d.toFixed(2)} m.`));
         }
@@ -488,19 +515,21 @@ export function auditIntersections(site: AuditSite, roads: SegIndex): AuditFlag[
   // Buildings overlapping elevated road decks.
   for (const b of site.buildings) {
     const cx = (b.x0 + b.x1) / 2, cz = (b.z0 + b.z1) / 2;
-    let best: { e: AuditRoad; d: number; deckY: number; s: number } | null = null;
+    let best: { e: AuditRoad; d: number; deckY: number; s: number; margin: number } | null = null;
     decks.nearBox(b.x0, b.z0, b.x1, b.z1, 34, (h) => {
       if (!isDeck(h.e)) return;
       const deckY = levelOf(h.e, h.s);
       if (deckY === null) return;
-      // Horizontal distance from the building box to the corridor must be inside the deck footprint.
-      const margin = h.e.half + h.e.walk + 0.6;
+      // Horizontal distance from the building box to the corridor must be inside the deck footprint
+      // on the side of the deck the building sits (wl and wr often differ on ramps).
+      const margin = Math.max(1, sideHalf(h.e, h.side) + h.e.walk + 0.6);
       if (h.d > margin) return;
-      // Vertical envelope of a deck structure is ~2 m thick under the deck plus clearance.
-      if (b.top < deckY - 7.5 || b.base > deckY + 2) return;
-      if (!best || h.d - margin < best.d - (best.e.half + best.e.walk + 0.6)) best = { e: h.e, d: h.d, deckY, s: h.s };
+      // A building whose top is within ~4.5 m of the deck surface (girders + clearance) intersects
+      // the elevated structure; anything further below is a legitimate under-deck lot.
+      if (b.top < deckY - 4.5 || b.base > deckY + 2) return;
+      if (!best || h.d - margin < best.d - best.margin) best = { e: h.e, d: h.d, deckY, s: h.s, margin };
     });
-    const deckHit = best as { e: AuditRoad; d: number; deckY: number; s: number } | null;
+    const deckHit = best as { e: AuditRoad; d: number; deckY: number; s: number; margin: number } | null;
     if (deckHit) {
       out.push(flag(site, 'intersection', 'building-under-deck', 'high', cx, deckHit.deckY, cz, 0, deckHit.e.name,
         { building: b.id, buildingTop: +b.top.toFixed(1), deckY: +deckHit.deckY.toFixed(1), clearance_m: +(deckHit.deckY - b.top).toFixed(1), distance_m: +deckHit.d.toFixed(1), edge: deckHit.e.id },
@@ -512,17 +541,18 @@ export function auditIntersections(site: AuditSite, roads: SegIndex): AuditFlag[
     const cx = (b.x0 + b.x1) / 2, cz = (b.z0 + b.z1) / 2;
     // Cheap prefilter: only buildings with a surface road nearby are worth testing.
     const cand = new Map<string, AuditRoad>();
-    roads.nearBox(b.x0, b.z0, b.x1, b.z1, 26, (h) => { if (!h.e.elevated) cand.set(h.e.id, h.e); });
+    roads.nearBox(b.x0, b.z0, b.x1, b.z1, 36, (h) => { if (!h.e.elevated) cand.set(h.e.id, h.e); });
     if (!cand.size) continue;
     let hit: { e: AuditRoad; intrusion: number; d: number; y: number } | null = null;
     const consider = (vx: number, vz: number) => {
       for (const e of cand.values()) {
         if (e.elevated) continue;
         const n = nearestOnEdge(e, vx, vz);
-        const intrusion = e.half - n.d;
+        const half = sideHalf(e, n.side);
+        const intrusion = half - n.d;
         if (intrusion < 0.8) continue;
         if (b.top < b.base + 0.5 || b.base > b.top) continue;
-        const y = site.groundAt(vx, vz, -1e9).height;
+        const y = terrainOf(site, vx, vz).height;
         if (b.top < y + 1 || b.base > y + 8) continue;
         if (!hit || intrusion > (hit as { intrusion: number }).intrusion) hit = { e, intrusion, d: n.d, y };
       }
@@ -535,9 +565,11 @@ export function auditIntersections(site: AuditSite, roads: SegIndex): AuditFlag[
         const p = pointAlong(e, s);
         if (p.x < b.x0 || p.x > b.x1 || p.z < b.z0 || p.z > b.z1) continue;
         if (!insideBuilding(b, p.x, p.z)) continue;
-        const y = site.groundAt(p.x, p.z, -1e9).height;
+        const y = terrainOf(site, p.x, p.z).height;
         if (b.top < y + 1 || b.base > y + 8) continue;
-        if (!hit || e.half > (hit as { intrusion: number }).intrusion) hit = { e, intrusion: e.half, d: 0, y };
+        const n = nearestOnEdge(e, cx, cz);
+        const half = sideHalf(e, n.side) + e.walk;
+        if (!hit || half > (hit as { intrusion: number }).intrusion) hit = { e, intrusion: half, d: 0, y };
         break;
       }
     }
@@ -598,29 +630,45 @@ export function auditIntersections(site: AuditSite, roads: SegIndex): AuditFlag[
         `Two building footprints overlap by ~${overlapArea.toFixed(0)} m² (${smaller > 0 ? Math.round((overlapArea / smaller) * 100) : 100}% of the smaller footprint).`));
     }
   }
-  // Elevated deck buried in / slicing through the terrain or road below.
+  // Elevated decks buried below the terrain mid-span. Normal bridge approaches, ramps that
+  // meet grade and tunnel portals legitimately touch the terrain, so only a deck whose middle
+  // section drops BELOW the terrain (and is not a tunnel portal) is a deformity.
+  const tunnelNodes = new Set<string>();
+  for (const e of site.edges) if (e.tunnel) { tunnelNodes.add(e.nodeA); tunnelNodes.add(e.nodeB); }
   for (const e of site.edges) {
-    if (!e.elevated || e.tunnel || e.bridge === false && !e.elevated) continue;
-    if (e.cls === 'pedestrian' || e.len < 12) continue;
-    let hits = 0, total = 0;
+    if (!e.elevated || e.tunnel || e.cls === 'pedestrian' || e.len < 20) continue;
+    if (tunnelNodes.has(e.nodeA) || tunnelNodes.has(e.nodeB)) continue;
+    let buried = 0, total = 0;
     let worst: { x: number; z: number; deck: number; ground: number; clearance: number } | null = null;
-    for (let s = 6; s <= e.len - 6; s += 4) {
+    const s0 = e.len * 0.12, s1 = e.len * 0.88;
+    for (let s = s0; s <= s1; s += 4) {
       const p = pointAlong(e, s);
+      if (site.detailedAt && !site.detailedAt(p.x, p.z)) continue;
       const L = levelOf(e, s);
       if (L === null) continue;
-      const terr = site.groundAt(p.x, p.z, -1e9);
+      const terr = terrainOf(site, p.x, p.z);
       if (terr.type === 'WATER') continue;
+      // If the "terrain" returned is itself another elevated deck covering this point (stacked
+      // ramps / upper bridge deck), that is a multi-level overlap, not terrain burying the deck.
+      let stacked = false;
+      decks.near(p.x, p.z, 36, (h) => {
+        if (stacked || h.e === e) return;
+        if (h.d > sideHalf(h.e, h.side) + h.e.walk) return;
+        const L2 = levelOf(h.e, h.s);
+        if (L2 !== null && Math.abs(L2 - terr.height) < 0.8) stacked = true;
+      });
+      if (stacked) continue;
       total++;
       const clearance = L - terr.height;
-      if (clearance > -0.6 && clearance < 2.2) {
-        hits++;
-        if (!worst || Math.abs(clearance - 0.8) < Math.abs(worst.clearance - 0.8)) worst = { x: p.x, z: p.z, deck: L, ground: terr.height, clearance };
+      if (clearance < -0.2) {
+        buried++;
+        if (!worst || clearance < worst.clearance) worst = { x: p.x, z: p.z, deck: L, ground: terr.height, clearance };
       }
     }
-    if (hits >= 2 && total > 0) {
+    if (buried >= 1 && total > 0) {
       out.push(flag(site, 'intersection', 'deck-slices-terrain', 'high', worst!.x, worst!.deck, worst!.z, 0, e.name,
-        { clearance_m: +worst!.clearance.toFixed(2), deckY: +worst!.deck.toFixed(2), groundY: +worst!.ground.toFixed(2), hits, samples: total, edge: e.id },
-        `Elevated deck ${e.name || e.id} sits within ${worst!.clearance.toFixed(1)} m of the ground/road below over ${hits} samples — the underside cuts into the lower surface.`));
+        { clearance_m: +worst!.clearance.toFixed(2), deckY: +worst!.deck.toFixed(2), groundY: +worst!.ground.toFixed(2), hits: buried, samples: total, edge: e.id },
+        `Elevated deck ${e.name || e.id} is buried ${(-worst!.clearance).toFixed(1)} m below the terrain mid-span over ${buried}/${total} samples — the ground cuts through the bridge deck.`));
     }
   }
   return out;
@@ -649,7 +697,7 @@ export function auditCollision(site: AuditSite, _roads: SegIndex): AuditFlag[] {
       const dx = cx - mx, dz = cz - mz, dl = Math.hypot(dx, dz) || 1;
       const px = mx + (dx / dl) * 0.25, pz = mz + (dz / dl) * 0.25;
       if (site.collidable && !site.collidable(px, pz)) continue;
-      const terr = site.groundAt(px, pz, -1e9).height;
+      const terr = terrainOf(site, px, pz).height;
       const y0 = Math.max(terr, b.base) + 0.9;
       if (y0 > b.top - 0.8) continue;
       tested++;
@@ -677,6 +725,7 @@ export function auditCollision(site: AuditSite, _roads: SegIndex): AuditFlag[] {
       const L2 = Math.hypot(p.dx, p.dz) || 1;
       const nx = -p.dz / L2, nz = p.dx / L2;
       for (const sign of [-1, 1]) {
+        // nx/nz is the same right normal used for `side`, and side >= 0 is the wr / halfR side.
         const half = sign > 0 ? e.halfR : e.halfL;
         const px = p.x + nx * sign * (half + 1.1), pz = p.z + nz * sign * (half + 1.1);
         if (site.collidable && !site.collidable(px, pz)) continue;
@@ -706,16 +755,19 @@ export function auditMultiLevel(site: AuditSite, roads: SegIndex): AuditFlag[] {
     if (!e.elevated || e.tunnel || e.len < 10 || e.cls === 'pedestrian') continue;
     for (let s = 4; s <= e.len - 4; s += 8) {
       const p = pointAlong(e, s);
+      // Terrain/deck queries outside the streamed detailed tiles use the coarse far heightmap;
+      // only judge multi-level stacks where detailed tiles are loaded.
+      if (site.detailedAt && !site.detailedAt(p.x, p.z)) continue;
       const L1 = levelOf(e, s);
       if (L1 === null) continue;
       const levels = new Map<number, { y: number; edge: AuditRoad }>();
       levels.set(Math.round(L1 / 2) * 2, { y: L1, edge: e });
       roads.near(p.x, p.z, 34, (h) => {
         if (h.e === e) return;
-        const half = h.e.elevated ? h.e.half + h.e.walk : h.e.half + h.e.walk;
+        const half = sideHalf(h.e, h.side) + h.e.walk;
         if (h.d > half + 1) return;
         let L2 = levelOf(h.e, h.s);
-        if (L2 === null) L2 = site.groundAt(p.x, p.z, -1e9).height;
+        if (L2 === null) L2 = terrainOf(site, p.x, p.z).height;
         if (Math.abs(L2 - L1) < 1.5) return;
         const key = Math.round(L2 / 2) * 2;
         if (!levels.has(key)) levels.set(key, { y: L2, edge: h.e });
@@ -728,7 +780,9 @@ export function auditMultiLevel(site: AuditSite, roads: SegIndex): AuditFlag[] {
       for (let k = 0; k < sorted.length && !issue; k++) {
         const L = sorted[k].y;
         const at = site.groundAt(p.x, p.z, L + 0.35);
-        if (Math.abs(at.height - L) > 0.6 && at.type !== 'WATER') {
+        // Sub-metre differences are parallel/overlapping ramp surfaces at effectively the same
+        // grade, not a level-snap between stacked decks.
+        if (Math.abs(at.height - L) > 0.9 && at.type !== 'WATER') {
           issue = { kind: 'level-mismatch', y: L, got: at.height, expect: L };
           break;
         }

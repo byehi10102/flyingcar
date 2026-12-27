@@ -153,6 +153,16 @@ function buildSfSite(
     sceneObjects: raw.ctx?.scene ? [raw.ctx.scene] : undefined,
     hunting: true,
     groundAt: (x, z, y) => cityWorld.groundAt(x, z, y),
+    terrainAt: (x, z) => {
+      try {
+        const y = raw.world.height(x, z);
+        const type = cityWorld.isWaterAt(x, z) ? 'WATER' : 'ROAD';
+        return { height: y, type };
+      } catch {
+        const g = cityWorld.groundAt(x, z, -1e9);
+        return { height: g.height, type: g.type };
+      }
+    },
     inside: (x, z, y) => cityWorld.inside(x, z, y),
     collide: (x, z, r, y0, y1) => {
       const p = { x, z };
@@ -160,6 +170,9 @@ function buildSfSite(
     },
     collidable: (x, z) => {
       try { const slot = raw.world.slot(x, z); return !!(slot && slot.data && slot.near); } catch { return false; }
+    },
+    detailedAt: (x, z) => {
+      try { const slot = raw.world.slot(x, z); return !!(slot && slot.data); } catch { return false; }
     },
     edgeName: (x, z) => {
       try { return graph.street(x, z)?.edge?.name || undefined; } catch { return undefined; }
@@ -322,7 +335,8 @@ async function loadSfTiles(
   for (let i = 0; i < pX.length; i++) {
     const k = pK[i];
     if (k & 0x80) props.push({ x: pX[i], z: pZ[i], kind: 'tree', size: pS[i] });
-    else props.push({ x: pX[i], z: pZ[i], kind: `prop-${k}`, height: k === 2 ? 9 : 3 });
+    // p_kind 9 is the site's hidden/skipped prop slot (not rendered, no collision).
+    else if (k !== 9) props.push({ x: pX[i], z: pZ[i], kind: `prop-${k}`, height: k === 2 ? 9 : 3 });
   }
   const mX = a.m_x as Float32Array, mZ = a.m_z as Float32Array, mY = a.m_y as Float32Array, mH = a.m_hidden as Uint8Array;
   for (let i = 0; i < (mX?.length ?? 0); i++) {
