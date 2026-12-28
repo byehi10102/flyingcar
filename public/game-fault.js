@@ -1,6 +1,6 @@
 // Installed before the app and before each city engine, including on a cold start.
 (() => {
-  const embedded = window.parent !== window && /\/(bikenyc|sf|toronto)\//.test(location.pathname);
+  const embedded = window.parent !== window && /\/(bikenyc|sf|toronto|dc)\//.test(location.pathname);
   let failed = false;
   function report(reason) {
     if (failed) return;

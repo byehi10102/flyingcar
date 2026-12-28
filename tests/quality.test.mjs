@@ -46,4 +46,14 @@ const before = calls.length;
 applyMotionQuality('toronto', tor, 0.92);
 assert.equal(tor.__aeroMotionScale, 0.92);
 assert.equal(calls.length, before, 'motion must not reset Toronto quality');
+// Washington, D.C.: window.__dc.setQuality is called only when the setting really changes; motion never resets it.
+const dcCalls = [];
+const dc = { __dc: { mode: 'auto', setQuality(q) { dcCalls.push(q); this.mode = q; } } };
+for (const q of ['ultra', 'balanced', 'performance', 'auto', 'auto', 'performance']) applySiteQuality('dc', dc, q);
+assert.deepEqual(dcCalls, ['ultra', 'balanced', 'performance', 'auto', 'performance']);
+applySiteQuality('dc', {}, 'balanced');
+applySiteQuality('dc', null, 'auto');
+applyMotionQuality('dc', dc, 0.92);
+assert.equal(dc.__aeroMotionScale, 0.92);
+assert.deepEqual(dcCalls, ['ultra', 'balanced', 'performance', 'auto', 'performance'], 'motion must not reset DC quality');
 console.log('quality: bounded motion scaling, hysteresis and full-quality recovery passed');

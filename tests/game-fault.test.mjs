@@ -11,7 +11,7 @@ vm.runInNewContext(code, {window, parent:window.parent, location, document, cons
 handlers.unhandledrejection({reason:new Error('tile decode failed')});
 documentHandlers.webglcontextlost();
 assert.deepEqual(messages.map(([data, origin]) => [data.type, data.message, origin]), [['aero-city-fault','tile decode failed','https://game.test']]);
-for (const file of ['index.html','public/sf/index.html','public/bikenyc/index.html','public/toronto/index.html']) {
+for (const file of ['index.html','public/sf/index.html','public/bikenyc/index.html','public/toronto/index.html','public/dc/index.html']) {
   const html = readFileSync(new URL('../'+file,import.meta.url),'utf8');
   assert.match(html.slice(0,html.indexOf('</head>')), /<script src="(?:\.\.|)\/game-fault\.js"><\/script>/);
 }

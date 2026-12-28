@@ -1,0 +1,654 @@
+diff --git a/src/core/app.js b/src/core/app.js
+index ba5d624..69b7633 100644
+--- a/src/core/app.js
++++ b/src/core/app.js
+@@ -18,8 +18,8 @@ export const TIERS = {
+ const registry = idOf => { const items = new Map(); const R = { items, onadd: null, onremove: null, add(k, v) { if (idOf) { v = k; k = idOf(v); } if (items.has(k)) R.remove(k); items.set(k, v); R.onadd?.(k, v); return k; }, remove(k) { const v = items.get(k); if (v) { items.delete(k); R.onremove?.(k, v); } } }; return R; };
+ export class App {
+   constructor(canvas, params) {
+-    this.params = params; this.events = new EventTarget(); this.modules = []; this.byName = {}; this.booting = true; this.shot = params.has('shot');
+-    const saved = params.get('q') || localStorage.getItem('odc.q') || 'high'; this.quality = { ...(TIERS[saved] || TIERS.high) };
++    this.params = params; this.events = new EventTarget(); this.modules = []; this.byName = {}; this.booting = true; this.shot = params.has('shot'); this.bootView = 0.6;
++    let saved = params.get('q') || 'high'; if (!params.has('q')) { try { saved = localStorage.getItem('odc.q') || 'high'; } catch { saved = 'high'; } } this.quality = { ...(TIERS[saved] || TIERS.high) }; this.quality.view = (TIERS[this.quality.name] || TIERS.high).view * this.bootView;
+     const r = this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', stencil: false, preserveDrawingBuffer: this.shot }); r.setPixelRatio(this.shot ? 1 : Math.min(devicePixelRatio, 2)); /* canvas stays at screen resolution; the 3D passes render at this.scale and are upscaled with sharpening */ this.scale = this.shot ? 1 : Math.min(devicePixelRatio, this.quality.dpr); r.setSize(innerWidth, innerHeight, false); r.toneMapping = THREE.NoToneMapping; r.outputColorSpace = THREE.LinearSRGBColorSpace; r.info.autoReset = false;
+     this.scene = new THREE.Scene(); this.camera = new THREE.PerspectiveCamera(58, innerWidth / innerHeight, 0.12, 9000); this.camera.position.set(0, 60, 300); this.scene.add(this.camera); this.G = G; this.THREE = THREE;
+     this.shadow = new Shadows(r, this.quality.shadow); this.sky = new Sky(r, this.scene); this.lamps = new Lamps(r); this.tiles = new Tiles(this); this.post = new Post(r, this.scene, this.camera, this.quality, this.scale); this.clock = new THREE.Clock(); this.focus = new THREE.Vector3(); this.fps = 60; this.acc = 0; this.timeSpeed = this.shot ? 0 : 1; this.underground = false;
+@@ -31,7 +31,11 @@ export class App {
+   setUnderground(v) { if (this.underground === v) return; this.underground = v; for (const l of this.tiles.layers) l.group.visible = !v; for (const m of this.modules) m.setSurface?.(!v); this.sky.dome.visible = !v; this.sky.sun.visible = !v; this.shadow.invalidate(); this.emit('underground', v); }
+   emit(type, detail) { this.events.dispatchEvent(new CustomEvent(type, { detail })); }
+   on(type, fn) { this.events.addEventListener(type, e => fn(e.detail)); }
+-  setQuality(name) { this.quality = { ...TIERS[name] }; localStorage.setItem('odc.q', name); this.scale = this.post.scale = Math.min(devicePixelRatio, this.quality.dpr); this.eco = 0; this.post.build(this.quality); this.emit('quality', this.quality); }
++  setQuality(name) { const T = TIERS[name] || TIERS.high; this.quality = { ...T }; try { localStorage.setItem('odc.q', T.name); } catch {} this.quality.view = T.view * (this.booting ? this.bootView : 1); const sc = Math.min(devicePixelRatio, T.dpr); this.scale = sc; this.post.scale = sc; this.eco = 0; this.post.build(this.quality); this.emit('quality', this.quality); }
++  /** reduced streaming radius and LOD range while the loading gate waits for its first view */
++  setBooting(v) { this.booting = v; const T = TIERS[this.quality.name] || TIERS.high; this.quality.view = T.view * (v ? this.bootView : 1); }
++  /** host game's extreme-speed softening (0.92..1) */
++  motionScale() { const ms = Number(globalThis.__aeroMotionScale); return ms > 0.5 && ms < 1 ? ms : 1; }
+   resize() { this.camera.aspect = innerWidth / innerHeight; this.camera.updateProjectionMatrix(); this.renderer.setSize(innerWidth, innerHeight, false); this.post.resize(); this.emit('resize'); }
+   async loadTerrain() { const d = await loadDCB('data/terrain.bin').catch(() => null); if (d) this.terrain = { ...d.meta, h: d.bufs.h.array }; }
+   /** bare terrain height; the ground module overrides groundY with curb-accurate heights near the player */
+@@ -44,11 +48,11 @@ export class App {
+   frame(dt) {
+     this.renderer.info.reset(); G.uTime.value += dt; if (this.timeSpeed) this.sky.setTime(this.sky.hour + dt * this.timeSpeed / 3600);
+     for (const m of this.modules) if (m.update) { try { m.update(dt, this); } catch (e) { if (!m._err) { m._err = 1; console.error('module update', m.name, e); } } }
+-    this.camera.updateMatrixWorld(); const p = this.camera.getWorldPosition(this._p ||= new THREE.Vector3()); G.uCamPos.value.copy(p); this.tiles.update(p); this.sky.update(dt, p); this.lamps.update(p); this.scene.updateMatrixWorld(); this.shadow.update(this.camera, this.focus); this.post.render(dt);
++    this.camera.updateMatrixWorld(); const p = this.camera.getWorldPosition(this._p ||= new THREE.Vector3()); G.uCamPos.value.copy(p); this.tiles.update(p); this.sky.update(dt, p); this.lamps.update(p); this.scene.updateMatrixWorld(); this.shadow.update(this.camera, this.focus); if (!this.shot) { const eff = this.scale * this.motionScale(); if (Math.abs(eff - (this.post.scale || 1)) > 0.004) { this.post.scale = eff; this.post.resize(); } } this.post.render(dt);
+     this.fps += (1 / Math.max(dt, 1e-3) - this.fps) * 0.04; if (!this.shot) this.adapt(dt);
+   }
+   /** keep the frame rate: give up a little resolution first, then half-size ambient occlusion, then occlusion. Never blurry: 1.0 is the floor (0.8 on low). */
+   adapt(dt) { this.acc += dt; if (this.acc < 2.5 || this.booting || document.hidden) return; this.acc = 0; const max = Math.min(devicePixelRatio, this.quality.dpr), min = Math.min(max, this.quality.name === 'low' ? 0.8 : 1), cur = this.scale; let n = cur;
+     if (this.fps < 42) { if (cur > min + .01) n = Math.max(min, cur - 0.12); else if (!this.eco && this.post.ao) { this.eco = 1; this.post.setAO(false); } } else if (this.fps > 57 && cur < max) n = Math.min(max, cur + 0.05);
+-    if (Math.abs(n - cur) > 0.01) { this.scale = this.post.scale = n; this.post.resize(); } }
++    if (Math.abs(n - cur) > 0.01) { this.scale = n; this.post.scale = n * this.motionScale(); this.post.resize(); } }
+ }
+diff --git a/src/core/textures.js b/src/core/textures.js
+index 6bdbf80..c023992 100644
+--- a/src/core/textures.js
++++ b/src/core/textures.js
+@@ -10,7 +10,7 @@ const arr = (d, w, h, n, srgb, aniso) => { const t = new THREE.DataArrayTexture(
+ const N = TEX_LAYERS.length, flat = v => { const d = new Uint8Array(N * 4); for (let i = 0; i < N * 4; i++) d[i] = v[i & 3]; return d; };
+ // neutral until the download finishes (sRGB 156 = 1/3 linear)
+ export const TEX = { uTexC: { value: arr(flat([156, 156, 156, 128]), 1, 1, N, true) }, uTexN: { value: arr(flat([128, 128, 128, 255]), 1, 1, N, false) } };
+-export const texState = { ready: false };
++export const texState = { ready: false, loading: 0 };
+ 
+ const work = () => { onmessage = async ({ data: { base, n, S } }) => { try {
+   const get = async f => { const r = await fetch(base + f); if (!r.ok) throw new Error(f + ' ' + r.status); const b = await createImageBitmap(await r.blob()), c = new OffscreenCanvas(S, S * n), x = c.getContext('2d', { willReadFrequently: true }); x.imageSmoothingQuality = 'high'; x.drawImage(b, 0, 0, S, S * n); b.close(); return new Uint8Array(x.getImageData(0, 0, S, S * n).data.buffer); };
+@@ -18,13 +18,17 @@ const work = () => { onmessage = async ({ data: { base, n, S } }) => { try {
+   await put('height.webp', C, 3); await put('nx.webp', M, 0); await put('ny.webp', M, 1); await put('rough.webp', M, 2); await put('ao.webp', M, 3);
+   postMessage({ C, M }, [C.buffer, M.buffer]);
+ } catch (e) { postMessage({ err: String(e) }); } }; };
++let texGen = 0;
+ export function loadTextures(tier) {
+-  const S = tier === 'low' ? 320 : 640, an = tier === 'low' ? 2 : tier === 'medium' ? 4 : 8, w = new Worker(URL.createObjectURL(new Blob([`(${work})()`], { type: 'text/javascript' })));
+-  w.onmessage = ({ data }) => { w.terminate(); if (data.err) console.error('textures', data.err); else for (const [k, d, s] of [['uTexC', data.C, true], ['uTexN', data.M, false]]) { const o = TEX[k].value, t = arr(d, S, S, N, s, an); t.onUpdate = () => { t.image.data = null; }; TEX[k].value = t; o.dispose(); } texState.ready = true; };
+-  w.onerror = e => { console.error('textures', e.message); texState.ready = true; };
++  // Two texture sets: low (320 px, anisotropy 2) and the 640 px set used by medium, high and ultra.
++  const S = tier === 'low' ? 320 : 640;
++  if (texState.loading === S) return;
++  const gen = ++texGen; texState.loading = S; texState.ready = false;
++  const an = tier === 'low' ? 2 : 4, w = new Worker(URL.createObjectURL(new Blob([`(${work})()`], { type: 'text/javascript' })));
++  w.onmessage = ({ data }) => { w.terminate(); if (gen !== texGen) return; if (data.err) console.warn('textures', data.err); else for (const [k, d, s] of [['uTexC', data.C, true], ['uTexN', data.M, false]]) { const o = TEX[k].value, t = arr(d, S, S, N, s, an); t.onUpdate = () => { t.image.data = null; }; TEX[k].value = t; o.dispose(); } texState.ready = true; };
++  w.onerror = e => { if (gen !== texGen) return; console.warn('textures', e.message); texState.ready = true; };
+   w.postMessage({ base: new URL('data/tex/', document.baseURI).href, n: N, S });
+ }
+-if (typeof document !== 'undefined') loadTextures(new URLSearchParams(location.search).get('q') || localStorage.getItem('odc.q') || 'high');
+ 
+ const v2 = a => a.map(([x, y]) => `vec2(${(+x).toFixed(3)},${(+y).toFixed(3)})`).join(',');
+ export const TEXGLSL = /* glsl */`
+diff --git a/src/core/tiles.js b/src/core/tiles.js
+index 976984e..808f054 100644
+--- a/src/core/tiles.js
++++ b/src/core/tiles.js
+@@ -3,7 +3,7 @@ import * as THREE from 'three';
+ import { TILE, I0, I1, J0, J1, tkey } from './frame.js';
+ import { loadDCB } from './dcb.js';
+ export class Tiles {
+-  constructor(app) { this.app = app; this.layers = []; this.active = 0; this.max = 5; this.ready = []; this.t = 0; }
++  constructor(app) { this.app = app; this.layers = []; this.active = 0; this.max = 5; this.bootMax = 8; this.ready = []; this.t = 0; }
+   /** layer: { name, dir: 'data/<dir>', radius: metres (scaled by quality), hyst: extra metres before unload, build(data,i,j,group)=>any, unload?(rec), index?: Set of 'i_j' that exist } */
+   register(l) { l.recs = new Map(); l.hyst ??= 120; l.group = new THREE.Group(); l.group.name = l.name; this.app.scene.add(l.group); this.layers.push(l); return l; }
+   async loadIndex(l) { try { const r = await fetch(`data/${l.dir}/index.json`); if (r.ok) { const j = await r.json(); l.index = new Set(j.tiles || j); } } catch {} }
+@@ -19,8 +19,10 @@ export class Tiles {
+       for (const [k, r] of l.recs) if (this.dist(r.i, r.j, p) > R + l.hyst) { r.dead = true; r.ac?.abort(); if (r.group) { l.unload?.(r); r.group.traverse(o => { if (o.isMesh) { this.app.shadow.remove(o); if (!o.userData.sharedGeo) o.geometry.dispose(); o.isInstancedMesh && o.dispose(); } }); l.group.remove(r.group); } l.recs.delete(k); }
+     }
+     want.sort((a, b) => a.d - b.d); this.pending = want.length;
+-    for (const w of want) { if (this.active >= this.max) break; const rec = { i: w.i, j: w.j, state: 1, ac: new AbortController() }; w.l.recs.set(w.k, rec); this.active++;
++    for (const w of want) { if (this.active >= (this.app.booting ? this.bootMax : this.max)) break; const rec = { i: w.i, j: w.j, state: 1, ac: new AbortController() }; w.l.recs.set(w.k, rec); this.active++;
+       loadDCB(`data/${w.l.dir}/${w.k}.bin`, rec.ac.signal).then(data => { if (data && !rec.dead) this.ready.push({ l: w.l, i: w.i, j: w.j, d: w.d, rec, data }); }).catch(e => { if (e.name !== 'AbortError') console.warn(w.l.name, w.k, e.message); }).finally(() => { this.active--; }); }
+   }
+   get idle() { return !this.active && !this.ready.length && !this.pending; }
++  /** tiles built and still outstanding: pending counts every missing tile, including in-flight ones */
++  stats() { let built = 0; for (const l of this.layers) { for (const r of l.recs.values()) if (r.state === 2) built++; } return { built, left: (this.pending || 0) + this.ready.length }; }
+ }
+diff --git a/src/main-dc.js b/src/main-dc.js
+new file mode 100644
+index 0000000..76e842b
+--- /dev/null
++++ b/src/main-dc.js
+@@ -0,0 +1,124 @@
++// Lean Washington, D.C. entry for AERO-V12: static city modules plus the host bridge only.
++// Player, traffic, people, buses, metro, audio, LED video screens and the open-dc UI are left out
++// so startup and per-frame cost stay low; the host game owns the supercar, camera and HUD.
++import { App } from './core/app.js';
++import { texState, loadTextures } from './core/textures.js';
++import ground from './modules/ground.js';
++import grass from './modules/grass.js';
++import landmarks from './modules/landmarks.js';
++import buildings from './modules/buildings.js';
++import trees from './modules/trees.js';
++import props from './modules/props.js';
++import signs from './modules/signs.js';
++import bikeway from './modules/bikeway.js';
++import { createExternal, detectDevice, DC_SPAWN } from './modules/external.js';
++
++const boot = (window.__dcBoot = {
++  stage: 'boot', text: 'Starting Washington, D.C.', fraction: 0, ready: false, error: null, tier: 'medium',
++});
++const ext = createExternal();
++window.__dc = ext.api;
++
++function fail(err) {
++  const msg = String(err?.message || err || 'Washington, D.C. failed to load').slice(0, 400);
++  boot.stage = 'error';
++  boot.error = msg;
++  console.warn('dc boot:', msg);
++}
++
++async function start() {
++  const params = new URLSearchParams(location.search);
++  const dev = detectDevice();
++  ext.handheld = dev.handheld;
++  // The host game saves the player's quality setting under aero.quality on this same origin.
++  try {
++    const saved = localStorage.getItem('aero.quality');
++    if (['auto', 'performance', 'balanced', 'ultra'].includes(saved)) ext.mode = saved;
++  } catch { /* private mode */ }
++  let tier = ext.tierFor(ext.mode);
++  const qParam = params.get('q');
++  if (['low', 'medium', 'high', 'ultra'].includes(qParam)) { tier = qParam; ext.forcedTier = qParam; }
++  const debug = params.has('debug') ? (...a) => console.warn('dc', ...a) : () => {};
++  boot.tier = tier;
++  const q = new URLSearchParams(params);
++  q.set('q', tier);
++  const canvas = document.getElementById('c');
++  let app;
++  try {
++    app = new App(canvas, q);
++  } catch (e) {
++    fail(e);
++    return;
++  }
++  try { loadTextures(tier); } catch (e) { console.warn('dc textures', e?.message || e); }
++
++  try {
++    boot.stage = 'terrain';
++    boot.text = 'Loading Washington, D.C. terrain';
++    boot.fraction = 0.03;
++    await app.loadTerrain();
++
++    // Modules in update order: the bridge applies the host camera first, then the city streams
++    // around it. No player means Physics.update uses its small post-boot BVH time budget.
++    boot.stage = 'city';
++    boot.text = 'Starting Washington, D.C. city engine';
++    boot.fraction = 0.08;
++    const mods = [ext, ground, grass, landmarks, buildings, trees, props, signs, bikeway];
++    for (const m of mods) { app.modules.push(m); app.byName[m.name] = m; }
++    for (const m of mods) {
++      debug('init', m.name);
++      try { await m.init?.(app); } catch (e) { console.error('module init', m.name, e); }
++      debug('inited', m.name);
++    }
++    debug('modules ready');
++
++    // Spawn view until the host chase camera takes over through window.__extCam.
++    const gy0 = app.groundY(DC_SPAWN.x, DC_SPAWN.z, 60);
++    const y = Number.isFinite(gy0) ? gy0 : app.terrainY(DC_SPAWN.x, DC_SPAWN.z);
++    const fx = Math.sin(DC_SPAWN.yaw), fz = -Math.cos(DC_SPAWN.yaw);
++    app.camera.position.set(DC_SPAWN.x - fx * 8, y + 3.4, DC_SPAWN.z - fz * 8);
++    app.focus.set(DC_SPAWN.x, y, DC_SPAWN.z);
++    app.camera.lookAt(DC_SPAWN.x + fx * 14, y + 1.6, DC_SPAWN.z + fz * 14);
++
++    app.start();
++    debug('started');
++    boot.stage = 'tiles';
++    boot.fraction = 0.12;
++    const cityMods = mods.slice(1);
++    const t0 = performance.now();
++    let calm = 0;
++    const poll = () => {
++      try {
++        const st = app.tiles.stats();
++        const total = st.built + st.left;
++        const tileFrac = total > 0 ? st.built / total : 1;
++        const busy = cityMods.some((m) => m.busy === true);
++        const frac = 0.1 + 0.5 * tileFrac + 0.14 * (texState.ready ? 1 : 0) + 0.16 * (busy ? 0.35 : 1) + 0.08 * Math.min(1, (performance.now() - t0) / 6000);
++        boot.fraction = Math.max(boot.fraction, Math.min(0.97, frac));
++        boot.text = tileFrac < 0.6 ? 'Downloading Washington, D.C. city blocks' : tileFrac < 1 ? 'Building Washington, D.C. streets' : 'Finishing Washington, D.C. city';
++        const idle = texState.ready && app.tiles.idle && !busy;
++        calm = idle ? calm + 1 : 0;
++        if (calm > 8 || performance.now() - t0 > 90000) {
++          app.setBooting(false);
++          app.emit('ready');
++          ext.tier = app.quality.name;
++          boot.stage = 'ready';
++          boot.text = 'Ready';
++          boot.fraction = 1;
++          boot.ready = true;
++          debug('city ready', JSON.stringify(ext.api.stats()));
++          return;
++        }
++      } catch (e) {
++        fail(e);
++        return;
++      }
++      setTimeout(poll, 80);
++    };
++    poll();
++  } catch (e) {
++    fail(e);
++  }
++}
++
++void start();
+diff --git a/src/modules/buildings.js b/src/modules/buildings.js
+index c72241c..e6d1c40 100644
+--- a/src/modules/buildings.js
++++ b/src/modules/buildings.js
+@@ -39,7 +39,7 @@ export default {
+     this.state = new Uint8Array(256 * h); this.hidden = []; if (!test) for (const m of Array.isArray(lm) ? lm : lm.landmarks || []) for (const b of m.replaces || []) { const i = +String(b).slice(1); if (i < n) { this.state[i] = 2; this.hidden.push(i); } } U.uBState.value = tex(this.state, 256, h, THREE.RedFormat);
+     this.mat = mk(0); this.fmat = mk(1); this.smat = mkShadow(0); this.fsmat = mkShadow(1); this.dmat = detMat();
+     this.farG = new THREE.Group(); this.farG.name = 'bldfar'; this.detG = new THREE.Group(); this.detG.name = 'blddetail'; app.scene.add(this.farG, this.detG);
+-    const src = `const SIGN=(${signArt.toString()})();(${bldWorker.toString()})()`; this.w = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' }))); this.w.onmessage = e => this.msg(e.data); this.w.onerror = e => { console.error('bldworker', e.message, e.lineno); this.pend = 0; };
++    const src = `const SIGN=(${signArt.toString()})();(${bldWorker.toString()})()`; this.w = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' }))); this.w.onmessage = e => this.msg(e.data); this.w.onerror = e => { console.warn('bldworker', e.message, e.lineno); this.pend = 0; };
+     const t = test ? null : app.terrain; const entA = rec.bufs.ent ? rec.bufs.ent.array.slice() : new Uint8Array(n);
+     this.w.postMessage({ t: 'init', rec: full, ent: entA, awn: AWN_PAL.map(hex), frames: FRAME_PAL.map(hex), hide: this.hidden, signs, brands, terrain: t ? { w: t.w, h_: t.h_, step: t.step, scale: t.scale, h: t.h, xmin: XMIN, zmin: ZMIN } : { w: 2, h_: 2, step: 1e5, scale: 1, h: new Float32Array(4).fill(10), xmin: XMIN, zmin: ZMIN } });
+     this.layer = app.tiles.register({ name: 'bld', dir: 'bld' + sfx, radius: 620, hyst: 90, build: (d, i, j, g) => this.build(d, i, j, g), unload: r => this.unload(r) }); await app.tiles.loadIndex(this.layer);
+@@ -48,8 +48,8 @@ export default {
+   geo(d) { const b = d.bufs, g = new THREE.BufferGeometry(), A = (k, n, f, norm) => g.setAttribute(n, new THREE.BufferAttribute(b[k].array, b[k].itemSize, norm)); A('pos', 'position'); A('nrm', 'normal', 0, true); A('bid', 'bid'); A('wuv', 'wuv'); A('wdim', 'wdim'); A('kind', 'kind'); g.setIndex(new THREE.BufferAttribute(b.idx.array, 1)); g.computeBoundingSphere(); return g; },
+   mesh(d, mat) { const m = new THREE.Mesh(this.geo(d), mat), M = d.meta; m.position.set(M.x0, M.y0, M.z0); m.scale.setScalar(M.scale); m.updateMatrix(); m.updateMatrixWorld(true); m.matrixAutoUpdate = false; return m; },
+   async loadFar(app) {
+-    const r = await fetch('data/bldfar/index.json').catch(() => null); if (!r?.ok) return; const j = await r.json(), list = (j.tiles || j).slice(); this.pend++;
+-    const one = async () => { while (list.length) { const k = list.shift(); try { const d = await loadDCB(`data/bldfar/${k}.bin`); if (!d) continue; const m = this.mesh(d, this.fmat); m.name = 'far' + k; this.farG.add(m); this.far.push(m); app.shadow.add(m, { material: this.fsmat }); app.shadow.invalidate(); } catch (e) { console.warn('bldfar', k, e.message); } } }; await Promise.all([one(), one(), one(), one()]); this.pend--;
++    const r = await fetch('data/bldfar/index.json').catch(() => null); if (!r?.ok) return; const j = await r.json(), list = (j.tiles || j).slice();
++    const one = async () => { while (list.length) { const k = list.shift(); try { const d = await loadDCB(`data/bldfar/${k}.bin`); if (!d) continue; const m = this.mesh(d, this.fmat); m.name = 'far' + k; this.farG.add(m); this.far.push(m); app.shadow.add(m, { material: this.fsmat }); app.shadow.invalidate(); } catch (e) { console.warn('bldfar', k, e.message); } } }; await Promise.all([one(), one(), one(), one()]);
+   },
+   mark(ids, v) { for (const i of ids) if (this.state[i] !== 2) this.state[i] = v; U.uBState.value.needsUpdate = true; this.app.shadow.invalidate(); },
+   build(d, i, j, g) {
+diff --git a/src/modules/external.js b/src/modules/external.js
+new file mode 100644
+index 0000000..c2a9e01
+--- /dev/null
++++ b/src/modules/external.js
+@@ -0,0 +1,320 @@
++// AERO-V12 bridge: the host game's chase camera, quality settings and physics queries drive
++// this city from the parent page (window.__dc). The lean entry (main-dc.js) loads only the
++// static city modules and this bridge; open-dc's player, traffic, people, audio and UI stay out.
++import * as THREE from 'three';
++import { Physics } from '../core/physics.js';
++import { MapData } from '../ui/map.js';
++import { loadTextures } from '../core/textures.js';
++
++/** Spawn on Pennsylvania Avenue NW, facing east-southeast toward the Capitol. open-dc bearing yaw. */
++export const DC_SPAWN = { x: 500, z: -659, yaw: 1.915 };
++/** Tidal water surface (NAVD88 metres); the bed is about 0.15 m and the depth map 2.58 m. */
++export const DC_WATER_Y = 2.74;
++
++const ORDER = ['low', 'medium', 'high'];
++
++function isHandheld() {
++  try {
++    const ua = navigator.userAgent || '';
++    if (/Android|iPhone|iPad|iPod|Mobile/i.test(ua)) return true;
++    if (/Macintosh/i.test(ua) && (navigator.maxTouchPoints || 0) > 1) return true;
++    return !!(window.matchMedia?.('(pointer: coarse)').matches && window.matchMedia?.('(hover: none)').matches);
++  } catch {
++    return false;
++  }
++}
++
++function isLowPower() {
++  const mem = Number(navigator.deviceMemory) || 0;
++  const cores = Number(navigator.hardwareConcurrency) || 0;
++  return (mem > 0 && mem <= 4) || (cores > 0 && cores <= 4);
++}
++
++/** Auto starts at a tier this device can hold; the governor steps up or down from measured frame rate. */
++export function detectDevice() {
++  const handheld = isHandheld();
++  return { handheld, autoTier: handheld || isLowPower() ? 'low' : 'medium' };
++}
++
++export function createExternal() {
++  const ext = {
++    name: 'external',
++    app: null,
++    phys: null,
++    map: null,
++    handheld: false,
++    mode: 'auto',
++    tier: 'medium',
++    forcedTier: null,
++    texLow: false,
++    ema: 60,
++    badT: 0,
++    goodT: 0,
++    lastT: 0,
++    settleUntil: 0,
++    _dir: new THREE.Vector3(),
++    _pt: new THREE.Vector3(),
++    _lastVX: NaN,
++    _lastVZ: NaN,
++    api: null,
++
++    /** Tier for a user setting. Phones/tablets never go above the medium preset. */
++    tierFor(mode) {
++      if (mode === 'performance') return 'low';
++      if (mode === 'balanced') return 'medium';
++      if (mode === 'ultra') return ext.handheld ? 'medium' : 'ultra';
++      return detectDevice().autoTier;
++    },
++
++    async init(app) {
++      ext.app = app;
++      const dev = detectDevice();
++      ext.handheld = dev.handheld;
++      ext.phys = new Physics(app);
++      app.physics = ext.phys;
++      app.player = null;
++      app.input = null;
++      app.focus.set(DC_SPAWN.x, app.terrainY(DC_SPAWN.x, DC_SPAWN.z), DC_SPAWN.z);
++      ext.map = await new MapData().load({ places: false, metro: false, cabi: false, image: false }).catch((e) => {
++        console.warn('dc map', e?.message || e);
++        return null;
++      });
++      ext.texLow = app.quality.name === 'low';
++      ext.tier = app.quality.name;
++      // A setting chosen from the host while the frame was still loading.
++      const want = ext.forcedTier || ext.tierFor(ext.mode);
++      if (want !== ext.tier) ext.applyTier(want);
++    },
++
++    applyTier(tier) {
++      const app = ext.app;
++      ext.tier = tier;
++      if (!app) return;
++      if (app.quality.name !== tier) app.setQuality(tier);
++      // Two texture sets: low (320 px) and the 640 px set; only a low/non-low switch reloads them.
++      const low = tier === 'low';
++      if (low !== ext.texLow) {
++        ext.texLow = low;
++        try { loadTextures(tier); } catch (e) { console.warn('dc textures', e?.message || e); }
++      }
++    },
++
++    /** Host Quality setting: auto (governed), performance (low), balanced (medium), ultra (ultra tier on desktop, medium on phones/tablets). */
++    setQuality(mode) {
++      if (!['auto', 'performance', 'balanced', 'ultra'].includes(mode)) mode = 'auto';
++      ext.mode = mode;
++      ext.forcedTier = null;
++      ext.badT = ext.goodT = 0;
++      ext.ema = 50;
++      ext.lastT = 0;
++      ext.settleUntil = performance.now() + 2500;
++      const tier = ext.tierFor(mode);
++      if (ext.app) ext.applyTier(tier);
++      else ext.tier = tier;
++    },
++
++    /** Steps Auto between low/medium/high from measured frame time, leaving explicit settings alone. */
++    govern() {
++      const app = ext.app;
++      if (ext.mode !== 'auto' || ext.forcedTier || !app || app.booting || document.hidden) {
++        ext.lastT = 0;
++        return;
++      }
++      const now = performance.now();
++      const dt = ext.lastT ? Math.min(0.5, Math.max(0.004, (now - ext.lastT) / 1000)) : 0.0167;
++      ext.lastT = now;
++      ext.ema += (1 / dt - ext.ema) * 0.05;
++      if (now < ext.settleUntil) return;
++      const idx = ORDER.indexOf(app.quality.name);
++      const maxIdx = ext.handheld ? 0 : 2;
++      if (ext.ema < 40) {
++        ext.goodT = 0;
++        ext.badT += dt;
++        if (ext.badT > 3 && idx > 0) {
++          const next = ORDER[idx - 1];
++          ext.badT = 0;
++          ext.ema = 46;
++          ext.settleUntil = now + 5000;
++          ext.applyTier(next);
++        }
++      } else if (ext.ema > 56) {
++        ext.badT = 0;
++        ext.goodT += dt;
++        if (ext.goodT > 10 && idx < maxIdx) {
++          const next = ORDER[idx + 1];
++          ext.goodT = 0;
++          ext.ema = 48;
++          ext.settleUntil = now + 8000;
++          ext.applyTier(next);
++        }
++      } else {
++        ext.badT = ext.goodT = 0;
++      }
++    },
++
++    groundAt(x, z, y) {
++      const app = ext.app;
++      if (!app || !ext.phys) return { height: 0, type: 'ROAD' };
++      const hint = Number.isFinite(y) ? y : undefined;
++      const bed = app.terrainY(x, z);
++      let g = app.groundY(x, z, hint);
++      if (!Number.isFinite(g)) g = bed;
++      const wade = ext.phys.wade(x, z);
++      let mat = -1;
++      try { mat = ext.phys.matAt(x, z); } catch { /* tiles still loading */ }
++      const water = mat === 19 || (wade > 0.15 && g < DC_WATER_Y + 0.6);
++      if (water) return { height: DC_WATER_Y, type: 'WATER' };
++      if (mat === 17 || mat === 18) return { height: g, type: 'PARK' };
++      if (g - bed > 2.2) return { height: g, type: 'BRIDGE' };
++      return { height: g, type: 'ROAD' };
++    },
++
++    isWaterAt(x, z) {
++      const app = ext.app;
++      if (!app || !ext.phys) return false;
++      if (ext.phys.wade(x, z) < 0.15) return false;
++      const g = app.groundY(x, z, undefined);
++      return !(g > DC_WATER_Y + 0.6);
++    },
++
++    roofAt(x, z, ceilingY) {
++      const app = ext.app;
++      if (!app || !ext.phys) return -Infinity;
++      try {
++        const r = ext.phys.roofY(x, z, ceilingY);
++        return r > -1e8 ? r : -Infinity;
++      } catch {
++        return -Infinity;
++      }
++    },
++
++    inside(x, z, y) {
++      const app = ext.app;
++      if (!app || !ext.phys) return false;
++      try {
++        return ext.phys.inside(x, z, y);
++      } catch {
++        return false;
++      }
++    },
++
++    /**
++     * Moves the car hull from its previous resolved position to the requested position in short
++     * steps, pushing it out of walls, props and landmark meshes with open-dc's own Physics.push.
++     * Short steps keep a fast car from passing through a thin wall between two frames.
++     */
++    resolveVehicle(p, radius, y0, y1, out) {
++      const phys = ext.phys;
++      if (!phys || !p) return false;
++      const rad = Math.max(0.3, Math.min(6, Number(radius) || 1.15));
++      const baseY = Number.isFinite(y0) ? y0 : 0;
++      const height = Math.max(0.6, Math.min(4, (Number.isFinite(y1) ? y1 : baseY + 1) - baseY + 0.05));
++      const wantX = p.x, wantZ = p.z;
++      const pt = ext._pt;
++      const prevX = ext._lastVX, prevZ = ext._lastVZ;
++      const dist = Number.isFinite(prevX) && Number.isFinite(prevZ) ? Math.hypot(wantX - prevX, wantZ - prevZ) : Infinity;
++      if (dist > 120) {
++        // First call, respawn or teleport: resolve the destination on its own.
++        pt.set(wantX, baseY, wantZ);
++        phys.push(pt, rad, height, 0, 2);
++      } else {
++        // Resolve the previous position first so the sweep starts outside every wall.
++        pt.set(prevX, baseY, prevZ);
++        phys.push(pt, rad, height, 0, 2);
++        let rx = pt.x, rz = pt.z;
++        // Safety net: if the car is already inside a footprint (for example after a very fast drop
++        // from a roof), find open ground nearby instead of leaving it trapped behind the walls.
++        try {
++          if (phys.inside(rx, rz, baseY + Math.min(0.9, height * 0.75))) {
++            const fp = phys.free(rx, rz, rad);
++            if (fp && !phys.inside(fp.x, fp.z, fp.y + 1)) { rx = fp.x; rz = fp.z; }
++          }
++        } catch { /* best effort */ }
++        const step = Math.min(0.45, rad * 0.4);
++        let guard = 0, stalled = 0;
++        while (guard++ < 300) {
++          let mx = wantX - rx, mz = wantZ - rz;
++          const rem = Math.hypot(mx, mz);
++          if (rem < 1e-4) break;
++          const s = Math.min(rem, step);
++          mx = mx / rem * s; mz = mz / rem * s;
++          const ox = rx, oz = rz;
++          pt.set(rx + mx, baseY, rz + mz);
++          phys.push(pt, rad, height, 0, 2);
++          rx = pt.x; rz = pt.z;
++          if (Math.hypot(rx - ox, rz - oz) < 0.01) { if (++stalled >= 2) break; } else stalled = 0;
++        }
++        pt.x = rx; pt.z = rz;
++      }
++      const dx = pt.x - wantX, dz = pt.z - wantZ;
++      const moved = Math.hypot(dx, dz);
++      p.x = pt.x; p.z = pt.z;
++      ext._lastVX = pt.x; ext._lastVZ = pt.z;
++      if (moved > 1e-4) {
++        out.nx = dx / moved;
++        out.nz = dz / moved;
++        return true;
++      }
++      return false;
++    },
++
++    districtName(x, z) {
++      if (ext.isWaterAt(x, z)) return x > 2050 ? 'ANACOSTIA RIVER' : 'POTOMAC RIVER';
++      const w = ext.where(x, z);
++      if (w.a) return (w.a + (w.b ? ' — ' + w.b : '')).toUpperCase();
++      return 'WASHINGTON, D.C.';
++    },
++
++    where(x, z, dir) {
++      try {
++        if (ext.map?.ready) return ext.map.where(x, z, dir);
++      } catch { /* ignore */ }
++      return { a: '', b: '' };
++    },
++
++    stats() {
++      const app = ext.app;
++      if (!app) return { tier: ext.tier, mode: ext.mode, ready: false };
++      return {
++        ready: !app.booting, tier: app.quality.name, mode: ext.mode, fps: Math.round(app.fps * 10) / 10,
++        ema: Math.round(ext.ema * 10) / 10, scale: Math.round((app.scale || 0) * 100) / 100,
++        view: Math.round((app.quality.view || 0) * 100) / 100, textures: ext.texLow ? 320 : 640,
++        tiles: app.tiles.stats(), calls: app.renderer.info.render.calls, triangles: app.renderer.info.render.triangles,
++      };
++    },
++
++    update(dt, app) {
++      const cam = app.camera;
++      const ec = globalThis.__extCam;
++      if (ec && ec.pos && ec.quat) {
++        cam.position.set(ec.pos.x, ec.pos.y, ec.pos.z);
++        cam.quaternion.set(ec.quat.x, ec.quat.y, ec.quat.z, ec.quat.w);
++        if (ec.fov && Math.abs(cam.fov - ec.fov) > 0.01) {
++          cam.fov = ec.fov;
++          cam.updateProjectionMatrix();
++        }
++        cam.getWorldDirection(ext._dir);
++        app.focus.copy(cam.position).addScaledVector(ext._dir, 12);
++        const gy = app.groundY(app.focus.x, app.focus.z, app.focus.y);
++        if (Number.isFinite(gy) && app.focus.y < gy) app.focus.y = gy;
++      }
++      if (ext.phys) ext.phys.update(app.focus);
++      ext.govern();
++    },
++  };
++
++  ext.api = {
++    get ready() { return !!ext.app && !ext.app.booting; },
++    get mode() { return ext.mode; },
++    setQuality: (mode) => ext.setQuality(mode),
++    groundAt: (x, z, y) => ext.groundAt(x, z, y),
++    isWaterAt: (x, z) => ext.isWaterAt(x, z),
++    roofAt: (x, z, ceilingY) => ext.roofAt(x, z, ceilingY),
++    inside: (x, z, y) => ext.inside(x, z, y),
++    resolveVehicle: (p, radius, y0, y1, out) => ext.resolveVehicle(p, radius, y0, y1, out),
++    queryObstaclesNear: (_x, _z, outProps, outBarriers) => { outProps.length = 0; outBarriers.length = 0; },
++    districtName: (x, z) => ext.districtName(x, z),
++    stats: () => ext.stats(),
++  };
++  return ext;
++}
+diff --git a/src/modules/ground.js b/src/modules/ground.js
+index bf67d82..0ba4e2f 100644
+--- a/src/modules/ground.js
++++ b/src/modules/ground.js
+@@ -239,14 +239,14 @@ export default {
+   name: 'ground', busy: true, list: [],
+   async init(app) {
+     this.app = app; const self = this, gm = this.map = new GroundMap(app.renderer); gm.trees(); const tl = new THREE.TextureLoader(), tx = async (k, u) => { const t = await tl.loadAsync('data/groundfar/' + u); t.colorSpace = THREE.NoColorSpace; t.flipY = false; t.anisotropy = 4; t.needsUpdate = true; GM[k].value = t; gm.dirty = true; }; GM.uMac.value = GM.uCan.value = new THREE.DataTexture(new Uint8Array([128, 100, 0, 255]), 1, 1); GM.uMac.value.needsUpdate = true;
+-    const maps = Promise.all([tx('uMac', 'macro.webp'), tx('uCan', 'canopy.webp')]).catch(e => console.error('ground maps', e));
++    const maps = Promise.all([tx('uMac', 'macro.webp'), tx('uCan', 'canopy.webp')]).catch(e => console.warn('ground maps', e));
+     this.layer = app.tiles.register({ name: 'ground', dir: 'ground', radius: 620, build(d, i, j, group) {
+       const m = d.meta, nav = new Nav(d, ''), add = (pre, mt, y0, y1) => { const g = geo(d, pre, y0, y1); if (!g) return null; const o = new THREE.Mesh(g, mt); o.position.set(m.x, 0, m.z); o.scale.setScalar(m.q); group.add(o); return o; };
+       const main = add('', groundMaterial(), m.y0 - 1, m.y1 + 1); if (main) gm.add(tkey(i, j), main); const dk = add('d', groundMaterial(), m.y0 - 1, m.y1 + 2); if (dk) app.shadow.add(dk); const mk = add('m', markMaterial(), m.y0 - 1, m.y1 + 1); if (mk) mk.renderOrder = 1;
+       self.mask(i, j, 255); if (d.bufs.wall) app.colliders.add('ground:' + tkey(i, j), { segs: d.bufs.wall.array }); return { nav, deck: dk ? new Nav(d, 'd') : null };
+     }, unload(r) { gm.remove(tkey(r.i, r.j)); app.colliders.remove('ground:' + tkey(r.i, r.j)); self.mask(r.i, r.j, 0); } });
+     await app.tiles.loadIndex(this.layer); const nd = await loadDCB('data/nav/decks.bin').catch(() => null); if (nd) this.decks = { ...nd.meta, y: nd.bufs.y.array }; app.groundY = (x, z, hint) => this.groundY(x, z, hint);
+-    this.far().catch(e => console.error('groundfar', e)).then(() => maps).finally(() => { this.busy = false; });
++    this.far().catch(e => console.warn('groundfar', e)).then(() => maps).finally(() => { this.busy = false; });
+   },
+   mask(i, j, v) { maskTex.image.data[(j - J0) * NI + i - I0] = v; maskTex.needsUpdate = true; },
+   setSurface(v) { if (this.farG) this.farG.visible = v; },
+diff --git a/src/modules/landmarks.js b/src/modules/landmarks.js
+index 9462d52..e3f0461 100644
+--- a/src/modules/landmarks.js
++++ b/src/modules/landmarks.js
+@@ -24,7 +24,7 @@ export class Landmark {
+   constructor(app, meta) { this.app = app; this.m = meta; this.lods = []; this.cur = -1; this.d = 1e9; const g = this.g = new THREE.Group(); g.name = meta.id; g.position.set(meta.x, meta.y ?? app.terrainY(meta.x, meta.z), meta.z); g.rotation.y = Math.PI - meta.front * Math.PI / 180; app.scene.add(g); g.updateMatrixWorld(true); this.loading = {}; }
+   want(l) {
+     if (this.lods[l] || this.loading[l]) return; this.loading[l] = 1; this.app.lmBusy++;
+-    Q.add({ pr: () => this.d - (l === 2 ? 150 : 0), go: () => loadDCB(`data/landmarks/${this.m.id}.${l}.bin`).then(d => { const m = meshFromDCB(d); m.visible = false; this.g.add(m); m.updateMatrixWorld(true); this.lods[l] = m; if (l === 0) this.details(); }).catch(e => { console.error('landmark', this.m.id, e.message); }).finally(() => { this.app.lmBusy--; }) });
++    Q.add({ pr: () => this.d - (l === 2 ? 150 : 0), go: () => loadDCB(`data/landmarks/${this.m.id}.${l}.bin`).then(d => { const m = meshFromDCB(d); m.visible = false; this.g.add(m); m.updateMatrixWorld(true); this.lods[l] = m; if (l === 0) this.details(); }).catch(e => { console.warn('landmark', this.m.id, e.message); }).finally(() => { this.app.lmBusy--; }) });
+   }
+   /** lettering with level 0, flags with levels 0 and 1 */
+   details() { if (this.det || !this.m.texts?.length) return; const G = this.det = new THREE.Group(); for (const t of this.m.texts) { const o = textMesh(t); o.userData.far = t.z * 560; o.userData.p = new THREE.Vector3(t.m[12], t.m[13], t.m[14]); G.add(o); } G.visible = false; this.g.add(G); G.updateMatrixWorld(true); this.words = 1e9; }
+diff --git a/src/modules/trees.js b/src/modules/trees.js
+index 9756b72..10cb1e6 100644
+--- a/src/modules/trees.js
++++ b/src/modules/trees.js
+@@ -25,7 +25,7 @@ export default {
+     for (const m of M.meta.trees) { const ga = treeGeometry(M, m, 0), gb = treeGeometry(M, m, 1); this.geo.push({ a: ga, H: m.H, W: m.W, trunk: m.trunk }); this.B.push(new Bucket(app, ga, near, root), new Bucket(app, gb, mid, root)); this.shN.push(new Bucket(app, ga, null, null, dm)); this.shM.push(new Bucket(app, gb, null, null, dm)); }
+     this.shAll = [...this.shN, ...this.shM]; this.px = tier === 'low' ? 96 : tier === 'medium' ? 128 : 160; this.bake();
+     const d = await load; if (!d) { this.busy = false; return; } this.fill(d); this.ranges(); app.on('quality', () => { this.ranges(); this.dirty = true; }); this.dirty = true; this.last = new THREE.Vector3(1e9, 0, 0); this.lastQ = new THREE.Quaternion(); this.colP = new THREE.Vector3(1e9, 0, 0); this.fr = new THREE.Frustum(); this.pm = new THREE.Matrix4();
+-    this.plants = new Planting(app, root, this, treePatch); this.plants.load().catch(e => console.error('planting', e)).finally(() => { this.busy = false; }); app.trees = { near: (x, z, r) => this.near(x, z, r), data: this.T };
++    this.plants = new Planting(app, root, this, treePatch); this.plants.load().catch(e => console.warn('planting', e)).finally(() => { this.busy = false; }); app.trees = { near: (x, z, r) => this.near(x, z, r), data: this.T };
+   },
+   ranges() { const q = this.app.quality, L = this.app.params.get('lod'), a = L ? (L === '0' ? 900 : 1) : q.name === 'low' ? 14 : q.name === 'medium' ? 22 : q.name === 'ultra' ? 48 : 30, b = L ? (L === '2' ? 2 : 1000) : q.name === 'low' ? 55 : q.name === 'medium' ? 75 : q.name === 'ultra' ? 150 : 100; U.uHard.value = q.msaa ? 0 : 1; U.uLodA.value.set(-2, -1, a, a + 10); U.uLodM.value.set(a, a + 10, b, b + 14); this.midR = b + 14; this.nearR = a + 10; this.nearA = a; U.uFarCut.value.set(.45 + .55 * q.density, 700, 0, 0); },
+   /** landmark sites keep their own planting: skip surveyed trees that fall inside a landmark's clear outline or solid footprint */
+diff --git a/src/ui/map.js b/src/ui/map.js
+index 32bb6f9..2e69432 100644
+--- a/src/ui/map.js
++++ b/src/ui/map.js
+@@ -8,15 +8,15 @@ const SURF = [['road', 255, 255, 255], ['road', 246, 241, 230], ['grass', 204, 2
+ 
+ export class MapData {
+   constructor() { this.tiles = new Map(); this.onload = new Set(); }
+-  async load() {
+-    const J = u => fetch(u).then(r => { if (!r.ok) throw new Error(u); return r.json(); }); const [s, p, m] = await Promise.all([J('data/streets.json'), J('data/places.json'), J('ui/metromap.json')]);
+-    fetch('data/cabi.json').then(r => r.json()).then(q => { this.cabi = q; }, () => {});
+-    this.names = s.names; this.cls = s.cls; this.ix = s.ix; this.parks = s.parks; this.places = p.places; this.walks = p.walks; this.fountains = p.fountains; this.metro = m; this.byId = Object.fromEntries(p.places.map(q => [q.id, q]));
++  async load(opt = {}) {
++    const J = u => fetch(u).then(r => { if (!r.ok) throw new Error(u); return r.json(); }); const req = [J('data/streets.json')]; if (opt.places !== false) req.push(J('data/places.json')); if (opt.metro !== false) req.push(J('ui/metromap.json')); const [s, p, m] = await Promise.all(req);
++    if (opt.cabi !== false) fetch('data/cabi.json').then(r => r.json()).then(q => { this.cabi = q; }, () => {});
++    this.names = s.names; this.cls = s.cls; this.ix = s.ix; this.parks = s.parks; this.places = p?.places || []; this.walks = p?.walks || []; this.fountains = p?.fountains || []; this.metro = m || { lines: [], stations: [] }; this.byId = Object.fromEntries(this.places.map(q => [q.id, q]));
+     this.lines = s.lines.map(l => { const n = (l.length - 1) / 2, q = { n: l[0], c: s.cls[l[0]], p: Float32Array.from(l.slice(1)), a: new Float32Array(n), x0: 1e9, x1: -1e9, z0: 1e9, z1: -1e9 }; for (let i = 0; i < n; i++) { const x = q.p[i * 2], z = q.p[i * 2 + 1]; if (i) q.a[i] = q.a[i - 1] + Math.hypot(x - q.p[i * 2 - 2], z - q.p[i * 2 - 1]); q.x0 = Math.min(q.x0, x); q.x1 = Math.max(q.x1, x); q.z0 = Math.min(q.z0, z); q.z1 = Math.max(q.z1, z); } return q; }).sort((a, b) => a.c - b.c || b.a[b.a.length - 1] - a.a[a.a.length - 1]);
+     // 64 m grid over the street segments
+     this.grid = new Map(); this.lines.forEach((l, li) => { for (let i = 0; i + 3 < l.p.length; i += 2) { const [a, b, c, d] = [l.p[i], l.p[i + 1], l.p[i + 2], l.p[i + 3]], n = Math.max(1, Math.ceil(Math.hypot(c - a, d - b) / 40)); let last; for (let k = 0; k <= n; k++) { const key = Math.floor((a + (c - a) * k / n) / 64) * 4096 + Math.floor((b + (d - b) * k / n) / 64); if (key === last) continue; last = key; let g = this.grid.get(key); if (!g) this.grid.set(key, g = []); g.push(li, i); } } });
+     this.ixOf = new Map(); this.ix.forEach((q, i) => { for (const n of [q[0], q[1]]) { let g = this.ixOf.get(n); if (!g) this.ixOf.set(n, g = []); g.push(i); } });
+-    this.all = this.img('ui/map/all.webp'); this.ready = true; return this;
++    if (opt.image !== false) this.all = this.img('ui/map/all.webp'); this.ready = true; return this;
+   }
+   img(src) { const im = new Image(); im.decoding = 'async'; im.onload = () => { im.ok = true; for (const f of this.onload) f(); }; im.src = src; return im; }
+   tile(i, j) { const k = i + '_' + j; let t = this.tiles.get(k); if (!t) { if (this.tiles.size > 260) for (const q of [...this.tiles.keys()].slice(0, 90)) this.tiles.delete(q); this.tiles.set(k, t = this.img(`ui/map/${k}.webp`)); } return t; }

@@ -5,6 +5,7 @@
  * - Manhattan (BikeNYC iframe): renderer pixel-ratio cap
  * - San Francisco (RideAroundSF iframe): its quality governor (low / mid / high, plus burn scale)
  * - Toronto (toronto-simulator iframe): its own setQuality (auto / performance / balanced / ultra)
+ * - Washington, D.C. (open-dc iframe): window.__dc.setQuality, with an auto tier governor on low/medium/high
  */
 
 export type QualitySetting = 'auto' | 'performance' | 'balanced' | 'ultra';
@@ -59,6 +60,7 @@ type SiteWin = Window & {
   scoot?: { ctx?: { governor?: { pick?: (q: string) => boolean; burn?: number } } };
   __siteCtx?: { quality?: { ratio?: number; __aeroBaseRatio?: number } };
   __sim?: { setQuality?: (q: 'auto' | 'performance' | 'balanced' | 'ultra') => void };
+  __dc?: { mode?: string; setQuality?: (q: QualitySetting) => void };
 };
 
 /** Only very high speeds soften internal resolution; geometry and texture detail stay intact. */
@@ -71,13 +73,15 @@ export function motionResolutionScale(speedMph: number, flying: boolean, previou
   return Math.abs(target - previous) > 0.025 || target === 1 ? target : previous;
 }
 
-export function applyMotionQuality(cityId: 'manhattan' | 'sf' | 'toronto', win: Window | null, scale: number): void {
+export function applyMotionQuality(cityId: 'manhattan' | 'sf' | 'toronto' | 'dc', win: Window | null, scale: number): void {
   const w = win as SiteWin | null;
   if (!w) return;
   const next = Math.min(1, Math.max(0.92, Number.isFinite(scale) ? scale : 1));
   const previous = w.__aeroMotionScale ?? 1;
   w.__aeroMotionScale = next;
   if (next === previous || cityId === 'toronto') return;
+  // The D.C. bridge reads __aeroMotionScale itself and rescales its post chain in its own frame.
+  if (cityId === 'dc') return;
   if (cityId === 'sf') {
     const gov = w.scoot?.ctx?.governor;
     if (gov && typeof gov.burn === 'number') gov.burn = gov.burn / previous * next;
@@ -91,10 +95,17 @@ export function applyMotionQuality(cityId: 'manhattan' | 'sf' | 'toronto', win: 
 }
 
 /** Applies the setting to the embedded city engine behind the car. Safe to call at any time. */
-export function applySiteQuality(cityId: 'manhattan' | 'sf' | 'toronto', win: Window | null, q: QualitySetting): void {
+export function applySiteQuality(cityId: 'manhattan' | 'sf' | 'toronto' | 'dc', win: Window | null, q: QualitySetting): void {
   const w = win as SiteWin | null;
   if (!w) return;
   try {
+    if (cityId === 'dc') {
+      // The bridge rebuilds post-processing/tier only when the mapped tier changes; Auto keeps its governor.
+      const dc = w.__dc;
+      if (!dc?.setQuality) return;
+      if (dc.mode !== q) dc.setQuality(q);
+      return;
+    }
     if (cityId === 'toronto') {
       // setQuality() resets calibration and temporal reconstruction; only apply actual changes.
       const sim = w.__sim as { setQuality?: (q: QualitySetting) => void; state?: { quality?: string } } | undefined;

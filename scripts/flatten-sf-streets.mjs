@@ -15,7 +15,7 @@ import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const SF = path.join(ROOT, 'public/sf/r/d00dbeec96/world');
+const SF = path.join(ROOT, 'public/sf/r/846f5e542d/world');
 const TILES = path.join(SF, 'tiles');
 const MARGIN = 6;
 const CELL = 32;
