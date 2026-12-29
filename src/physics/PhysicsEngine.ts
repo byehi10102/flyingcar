@@ -106,6 +106,9 @@ export class PhysicsEngine {
   // Camera state
   private camPosition = new THREE.Vector3(0, 3.2, 247.5);
   private camLookTarget = new THREE.Vector3(0, 1.2, 230);
+  // Per-frame camera scratch vectors: no Vector3 allocations inside the game loop.
+  private readonly camDesiredPos = new THREE.Vector3();
+  private readonly camDesiredLook = new THREE.Vector3();
   private camRoll = 0;
   private cameraShake = 0;
 
@@ -1948,7 +1951,7 @@ export class PhysicsEngine {
     const cosH = Math.cos(camAngle);
     const pitchLift = this.mode === 'EXPLODED' || this.isSinking ? 0 : Math.sin(this.pitch) * followDist * 0.42;
 
-    const desiredCamPos = new THREE.Vector3(
+    const desiredCamPos = this.camDesiredPos.set(
       this.position.x + sinH * followDist,
       this.position.y + followHeight - pitchLift,
       this.position.z + cosH * followDist
@@ -1970,7 +1973,7 @@ export class PhysicsEngine {
     }
 
     const lookAheadDist = this.mode === 'EXPLODED' || this.isSinking ? 0.0 : 12.0;
-    const desiredLookTarget = new THREE.Vector3(
+    const desiredLookTarget = this.camDesiredLook.set(
       this.position.x - sinH * lookAheadDist,
       this.position.y +
         (this.isSinking ? 0.4 : 1.05) +

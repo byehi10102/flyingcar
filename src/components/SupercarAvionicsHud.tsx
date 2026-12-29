@@ -191,10 +191,10 @@ export const SupercarAvionicsHud: React.FC<Props> = ({
             {/* Compact single-line takeoff prompt or status alert */}
             {!isAirborne && telemetry.wingProgress >= 0.95 && telemetry.mode !== 'EXPLODED' ? (
               <div
-                className={`rounded-full px-2.5 py-0.5 font-rajdhani text-[8.5px] font-bold tracking-wider uppercase border backdrop-blur-sm ${
+                className={`rounded-full px-2.5 py-0.5 font-rajdhani text-[8.5px] font-bold tracking-wider uppercase border ${
                   telemetry.takeoffReady
-                    ? 'bg-emerald-950/80 border-emerald-400/60 text-emerald-300 animate-pulse'
-                    : 'bg-slate-950/70 border-white/15 text-slate-300'
+                    ? 'bg-emerald-950/90 border-emerald-400/60 text-emerald-300 animate-pulse'
+                    : 'bg-slate-950/85 border-white/15 text-slate-300'
                 }`}
               >
                 {telemetry.takeoffReady
@@ -486,10 +486,10 @@ export const SupercarAvionicsHud: React.FC<Props> = ({
 
           {!isAirborne && telemetry.wingProgress >= 0.95 && telemetry.mode !== 'EXPLODED' && (
             <div
-              className={`rounded-full px-3.5 py-0.5 font-rajdhani text-[11px] sm:text-xs font-bold tracking-[0.12em] text-center uppercase border backdrop-blur-md ${
+              className={`rounded-full px-3.5 py-0.5 font-rajdhani text-[11px] sm:text-xs font-bold tracking-[0.12em] text-center uppercase border ${
                 telemetry.takeoffReady
-                  ? 'bg-emerald-500/25 border-emerald-400/60 text-emerald-300 animate-pulse'
-                  : 'bg-slate-900/75 border-white/15 text-slate-300'
+                  ? 'bg-emerald-950/85 border-emerald-400/60 text-emerald-300 animate-pulse'
+                  : 'bg-slate-900/85 border-white/15 text-slate-300'
               }`}
             >
               {telemetry.takeoffReady

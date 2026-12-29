@@ -30,10 +30,10 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Opaque glass: no backdrop-filter, because blurring a live WebGL scene every frame costs GPU time.
+   The higher fill alpha keeps the same dark-glass contrast at the same size and layout. */
 .hud-glass {
-  background: rgba(11, 14, 20, 0.72);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  background: rgba(11, 14, 20, 0.85);
   border: 1px solid rgba(255, 255, 255, 0.12);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }

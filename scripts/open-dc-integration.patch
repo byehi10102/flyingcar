@@ -102,7 +102,7 @@ index 976984e..808f054 100644
  }
 diff --git a/src/main-dc.js b/src/main-dc.js
 new file mode 100644
-index 0000000..76e842b
+index 0000000..de0ceac
 --- /dev/null
 +++ b/src/main-dc.js
 @@ -0,0 +1,124 @@
@@ -206,7 +206,7 @@ index 0000000..76e842b
 +        boot.text = tileFrac < 0.6 ? 'Downloading Washington, D.C. city blocks' : tileFrac < 1 ? 'Building Washington, D.C. streets' : 'Finishing Washington, D.C. city';
 +        const idle = texState.ready && app.tiles.idle && !busy;
 +        calm = idle ? calm + 1 : 0;
-+        if (calm > 8 || performance.now() - t0 > 90000) {
++        if (calm > 3 || performance.now() - t0 > 90000) {
 +          app.setBooting(false);
 +          app.emit('ready');
 +          ext.tier = app.quality.name;
@@ -256,10 +256,10 @@ index c72241c..e6d1c40 100644
    build(d, i, j, g) {
 diff --git a/src/modules/external.js b/src/modules/external.js
 new file mode 100644
-index 0000000..c2a9e01
+index 0000000..803bd60
 --- /dev/null
 +++ b/src/modules/external.js
-@@ -0,0 +1,320 @@
+@@ -0,0 +1,322 @@
 +// AERO-V12 bridge: the host game's chase camera, quality settings and physics queries drive
 +// this city from the parent page (window.__dc). The lean entry (main-dc.js) loads only the
 +// static city modules and this bridge; open-dc's player, traffic, people, audio and UI stay out.
@@ -337,10 +337,12 @@ index 0000000..c2a9e01
 +      app.player = null;
 +      app.input = null;
 +      app.focus.set(DC_SPAWN.x, app.terrainY(DC_SPAWN.x, DC_SPAWN.z), DC_SPAWN.z);
-+      ext.map = await new MapData().load({ places: false, metro: false, cabi: false, image: false }).catch((e) => {
-+        console.warn('dc map', e?.message || e);
-+        return null;
-+      });
++      // Street names and map bounds are only needed for district labels, so load them in the
++      // background: tile streaming starts without waiting for the map index to parse.
++      ext.map = null;
++      new MapData().load({ places: false, metro: false, cabi: false, image: false })
++        .then((m) => { ext.map = m; })
++        .catch((e) => { console.warn('dc map', e?.message || e); });
 +      ext.texLow = app.quality.name === 'low';
 +      ext.tier = app.quality.name;
 +      // A setting chosen from the host while the frame was still loading.

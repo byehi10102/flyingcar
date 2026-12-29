@@ -207,6 +207,7 @@ export function App() {
 
     let disposed = false;
     let cleanup: (() => void) | null = null;
+    let releaseRenderer: (() => void) | null = null;
 
     const init = async () => {
       markCityLoad(cityId, 'start');
@@ -230,6 +231,20 @@ export function App() {
         renderer.toneMappingExposure = 1.08;
         container.innerHTML = '';
         container.appendChild(renderer.domElement);
+
+        // One way out for every exit (picker, city switch, fault unmount, load error or retry):
+        // dispose the renderer and release the GPU context and its buffers now instead of waiting
+        // for garbage collection. game-fault.js ignores context-loss events for canvases marked
+        // aeroRelease, so this intentional release is not reported as a crash.
+        let released = false;
+        const release = () => {
+          if (released) return;
+          released = true;
+          renderer.dispose();
+          renderer.domElement.dataset.aeroRelease = '1';
+          renderer.forceContextLoss();
+        };
+        releaseRenderer = release;
 
         // 2. Scene & Atmospheric Sunny Daylight Sky + Horizon Haze
         // In embedded mode this renderer only draws the supercar over the BikeNYC canvas.
@@ -423,91 +438,21 @@ export function App() {
         // Let the loading bay paint its first 3D frame before heavy city work starts.
         await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
         if (disposed) {
-          renderer.dispose();
+          release();
           return;
         }
 
-        // 4. Selected real-data city: Manhattan (BikeNYC) or San Francisco (RideAroundSF)
-        let cityWorld: CityWorld;
-        let manhattan: ManhattanCity | null = null;
-        if (cityId === 'manhattan') {
-          const { buildManhattanCity } = await import('./world/CityBuilder');
-          if (disposed) { renderer.dispose(); return; }
-          const m = await buildManhattanCity((text, fraction) => {
-            // Own setup/loading occupies the first ~55% of the bar; the embedded site takes it from there.
-            if (!disposed) setLoading({ text, fraction: 0.02 + Math.max(0, Math.min(1, fraction / 0.85)) * 0.53 });
-          });
-          if (disposed) {
-            renderer.dispose();
-            return;
-          }
-          manhattan = m;
-          if (!siteCity) scene.add(m.group);
-          cityWorld = m;
-        } else if (cityId === 'sf') {
-          const sfWin = siteFrameRef.current?.contentWindow as unknown as SfSiteWindow | null;
-          if (!sfWin) throw new Error('San Francisco city frame unavailable');
-          if (!disposed) setLoading({ text: 'Starting San Francisco city engine', fraction: 0.1 });
-          const sf = await loadSanFranciscoCity(
-            sfWin,
-            (text, fraction) => {
-              if (!disposed) setLoading({ text, fraction: Math.min(0.9, fraction * 0.9) });
-            },
-            () => disposed
-          );
-          if (disposed || !sf) {
-            if (!disposed) throw new Error('San Francisco city failed to load');
-            renderer.dispose();
-            return;
-          }
-          cityWorld = sf;
-        } else if (cityId === 'dc') {
-          // Washington, D.C.: open-dc city model built into public/dc (see scripts/build-dc-site.mjs).
-          const dcWin = siteFrameRef.current?.contentWindow as unknown as DcSiteWindow | null;
-          if (!dcWin) throw new Error('Washington, D.C. city frame unavailable');
-          if (!disposed) setLoading({ text: 'Starting Washington, D.C. city engine', fraction: 0.05 });
-          const dc = await loadWashingtonDcCity(
-            dcWin,
-            (text, fraction) => {
-              if (!disposed) setLoading({ text, fraction: Math.min(0.94, 0.06 + fraction * 0.88) });
-            },
-            () => disposed
-          );
-          if (disposed || !dc) {
-            if (!disposed) throw new Error('Washington, D.C. city failed to load');
-            renderer.dispose();
-            return;
-          }
-          cityWorld = dc;
-        } else {
-          // Toronto: built from github.com/hhaidar/toronto-simulator and served from public/toronto.
-          const torWin = siteFrameRef.current?.contentWindow as unknown as TorontoSiteWindow | null;
-          if (!torWin) throw new Error('Toronto city frame unavailable');
-          if (!disposed) setLoading({ text: 'Starting Toronto city engine', fraction: 0.05 });
-          const tor = await loadTorontoCity(
-            torWin,
-            (text, fraction) => {
-              if (!disposed) setLoading({ text, fraction: Math.min(0.94, fraction * 0.94) });
-            },
-            () => disposed
-          );
-          if (disposed || !tor) {
-            if (!disposed) throw new Error('Toronto city failed to load');
-            renderer.dispose();
-            return;
-          }
-          cityWorld = tor;
-        }
-
-        markCityLoad(cityId, 'city');
+        // 4. Supercar overlay first: build it while the city frame downloads its data, so the
+        // car setup (textures, geometry merge, crumple buffers) overlaps the city load instead
+        // of running after it. In embedded cities this renderer draws only the car and its shadow.
         const textures = generateWorldTextures();
         scene.environment = textures.envMap;
 
-        const supercar = new SupercarModel(textures);
+        const supercar = new SupercarModel();
         scene.add(supercar.root);
 
         // Soft contact shadow under the car for the embedded city (its real shadow map is off
-        // because the city is drawn by BikeNYC's own canvas). Gives the car a planted look.
+        // because the city is drawn by the city engine's own canvas). Gives the car a planted look.
         let carShadow: THREE.Mesh | null = null;
         let shadowTex: THREE.CanvasTexture | null = null;
         if (siteCity) {
@@ -533,9 +478,82 @@ export function App() {
         const shadowFlatQ = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
         const shadowEuler = new THREE.Euler();
 
+        // 5. Selected real-data city: Manhattan (BikeNYC), San Francisco, Washington, D.C. or Toronto
+        let cityWorld: CityWorld;
+        let manhattan: ManhattanCity | null = null;
+        if (cityId === 'manhattan') {
+          const { buildManhattanCity } = await import('./world/CityBuilder');
+          if (disposed) { release(); return; }
+          const m = await buildManhattanCity((text, fraction) => {
+            // Own setup/loading occupies the first ~55% of the bar; the embedded site takes it from there.
+            if (!disposed) setLoading({ text, fraction: 0.02 + Math.max(0, Math.min(1, fraction / 0.85)) * 0.53 });
+          });
+          if (disposed) {
+            release();
+            return;
+          }
+          manhattan = m;
+          if (!siteCity) scene.add(m.group);
+          cityWorld = m;
+        } else if (cityId === 'sf') {
+          const sfWin = siteFrameRef.current?.contentWindow as unknown as SfSiteWindow | null;
+          if (!sfWin) throw new Error('San Francisco city frame unavailable');
+          if (!disposed) setLoading({ text: 'Starting San Francisco city engine', fraction: 0.1 });
+          const sf = await loadSanFranciscoCity(
+            sfWin,
+            (text, fraction) => {
+              if (!disposed) setLoading({ text, fraction: Math.min(0.9, fraction * 0.9) });
+            },
+            () => disposed
+          );
+          if (disposed || !sf) {
+            if (!disposed) throw new Error('San Francisco city failed to load');
+            release();
+            return;
+          }
+          cityWorld = sf;
+        } else if (cityId === 'dc') {
+          // Washington, D.C.: open-dc city model built into public/dc (see scripts/build-dc-site.mjs).
+          const dcWin = siteFrameRef.current?.contentWindow as unknown as DcSiteWindow | null;
+          if (!dcWin) throw new Error('Washington, D.C. city frame unavailable');
+          if (!disposed) setLoading({ text: 'Starting Washington, D.C. city engine', fraction: 0.05 });
+          const dc = await loadWashingtonDcCity(
+            dcWin,
+            (text, fraction) => {
+              if (!disposed) setLoading({ text, fraction: Math.min(0.94, 0.06 + fraction * 0.88) });
+            },
+            () => disposed
+          );
+          if (disposed || !dc) {
+            if (!disposed) throw new Error('Washington, D.C. city failed to load');
+            release();
+            return;
+          }
+          cityWorld = dc;
+        } else {
+          // Toronto: built from github.com/hhaidar/toronto-simulator and served from public/toronto.
+          const torWin = siteFrameRef.current?.contentWindow as unknown as TorontoSiteWindow | null;
+          if (!torWin) throw new Error('Toronto city frame unavailable');
+          if (!disposed) setLoading({ text: 'Starting Toronto city engine', fraction: 0.05 });
+          const tor = await loadTorontoCity(
+            torWin,
+            (text, fraction) => {
+              if (!disposed) setLoading({ text, fraction: Math.min(0.94, fraction * 0.94) });
+            },
+            () => disposed
+          );
+          if (disposed || !tor) {
+            if (!disposed) throw new Error('Toronto city failed to load');
+            release();
+            return;
+          }
+          cityWorld = tor;
+        }
+
+        markCityLoad(cityId, 'city');
         if (cityWorld.extraVisual) scene.add(cityWorld.extraVisual);
 
-        // 5. Initialize Physics Engine (WASD / Space / F / Q / R / arrows)
+        // 6. Initialize Physics Engine (WASD / Space / F / Q / R / arrows)
         const physics = new PhysicsEngine(supercar, cityWorld, scene, camera);
         physicsRef.current = physics;
         setMinimap(cityWorld.minimap);
@@ -553,7 +571,7 @@ export function App() {
         ]);
         scene.remove(physics.explosionLight);
         if (disposed) {
-          renderer.dispose();
+          release();
           return;
         }
 
@@ -713,7 +731,7 @@ export function App() {
             .catch((err) => console.error('City Auditor failed:', err));
         }
 
-        // 6. Keyboard Input Listeners
+        // 7. Keyboard Input Listeners
         const input: InputState = {
           w: false,
           s: false,
@@ -821,7 +839,7 @@ export function App() {
         window.addEventListener('keyup', onKeyUp);
         window.addEventListener('resize', onResize);
 
-        // 7. Real-Time Delta-Time Game Loop
+        // 8. Real-Time Delta-Time Game Loop
         let animationFrameId = 0;
         let lastTime = performance.now();
         let hudUpdateTimer = 0;
@@ -930,12 +948,16 @@ export function App() {
           sunDisc.material.dispose();
           sunGlow.material.dispose();
           glowTexture.dispose();
+          cloudGeo.dispose();
+          cloudMat.dispose();
           carShadow?.geometry.dispose();
           if (carShadow) (carShadow.material as THREE.Material).dispose();
           shadowTex?.dispose();
-          renderer.dispose();
+          scene.environment = null;
+          release();
         };
       } catch (err) {
+        releaseRenderer?.();
         markCityLoad(cityId, 'error');
         console.error('Game initialization failed:', err);
         if (!disposed) {

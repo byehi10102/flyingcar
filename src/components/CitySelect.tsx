@@ -68,10 +68,10 @@ export const CitySelect: React.FC<Props> = ({ onSelect, quality, onQualityChange
             />
             <div className="absolute inset-0 bg-gradient-to-t from-[#05080d] via-[#05080d]/35 to-transparent" />
             <div className="absolute inset-x-0 top-0 p-3 sm:p-4">
-              <span className="font-mono-tech inline-block max-w-full truncate rounded bg-black/55 px-2 py-0.5 text-[9px] tracking-[0.22em] whitespace-nowrap text-sky-300 uppercase backdrop-blur-sm">
+              <span className="font-mono-tech inline-block max-w-full truncate rounded bg-black/65 px-2 py-0.5 text-[9px] tracking-[0.22em] whitespace-nowrap text-sky-300 uppercase">
                 {city.region}
               </span>
-              <span className="font-mono-tech absolute top-3 right-3 rounded border border-white/20 bg-black/45 px-2 py-0.5 text-[9px] tracking-[0.16em] text-slate-200 uppercase opacity-0 backdrop-blur-sm transition-opacity duration-300 group-hover:opacity-100 sm:top-4 sm:right-4">
+              <span className="font-mono-tech absolute top-3 right-3 rounded border border-white/20 bg-black/60 px-2 py-0.5 text-[9px] tracking-[0.16em] text-slate-200 uppercase opacity-0 transition-opacity duration-300 group-hover:opacity-100 sm:top-4 sm:right-4">
                 Click to play
               </span>
             </div>
@@ -91,7 +91,7 @@ export const CitySelect: React.FC<Props> = ({ onSelect, quality, onQualityChange
               <p className="font-rajdhani mt-1 max-w-[34ch] text-[11px] leading-snug text-slate-300/85">
                 {city.detail}
               </p>
-              <span className="font-mono-tech pointer-events-none absolute right-4 bottom-4 hidden rounded-md border border-sky-400/50 bg-sky-500/20 px-2 py-1.5 text-[9px] tracking-[0.16em] text-sky-200 uppercase opacity-0 backdrop-blur-sm transition-opacity group-hover:opacity-100 sm:inline-block">
+              <span className="font-mono-tech pointer-events-none absolute right-4 bottom-4 hidden rounded-md border border-sky-400/50 bg-sky-500/35 px-2 py-1.5 text-[9px] tracking-[0.16em] text-sky-200 uppercase opacity-0 transition-opacity group-hover:opacity-100 sm:inline-block">
                 Enter
               </span>
             </div>
