@@ -43,7 +43,11 @@
   // Embedded engines also catch worker/feature failures themselves and report them via console.
   const log = console.error.bind(console);
   console.error = (...args) => { log(...args); report(args.map(arg => arg?.message || String(arg)).join(' ')); };
-  document.addEventListener('webglcontextlost', () => report('The graphics context was lost.'), true);
+  document.addEventListener('webglcontextlost', event => {
+    // Canvases marked aeroRelease are released on purpose when leaving a city, not lost by fault.
+    if (event?.target?.dataset?.aeroRelease === '1') return;
+    report('The graphics context was lost.');
+  }, true);
   if (!embedded) {
     window.addEventListener('aero-game-fault', event => report(event.detail));
     window.addEventListener('message', event => {

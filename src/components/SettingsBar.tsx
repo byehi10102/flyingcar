@@ -15,7 +15,7 @@ export const SettingsBar: React.FC<Props> = ({ value, onChange, tone = 'bar', cl
   return (
     <div
       className={`${
-        light ? 'border border-white/12 bg-black/35 backdrop-blur-sm' : 'hud-glass'
+        light ? 'border border-white/12 bg-black/55' : 'hud-glass'
       } pointer-events-auto inline-flex max-w-full items-center gap-1.5 rounded-lg px-2 py-1.5 select-none ${className}`}
       role="group"
       aria-label="Graphics quality"

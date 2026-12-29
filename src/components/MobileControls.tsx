@@ -246,7 +246,7 @@ const DualAxisJoystick: React.FC<DualAxisPadProps> = ({
           width: 'var(--mc-stick)',
           height: 'var(--mc-stick)',
         }}
-        className={`relative flex shrink-0 items-center justify-center rounded-full border bg-slate-950/65 backdrop-blur-md transition-colors duration-150 ${ringGlow}`}
+        className={`relative flex shrink-0 items-center justify-center rounded-full border bg-slate-950/80 transition-colors duration-150 ${ringGlow}`}
         aria-label={subtitle}
       >
         {/* Subtle inner crosshair & range ring */}
@@ -489,9 +489,9 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
               transformPressed
                 ? 'scale-95 border-emerald-200 bg-emerald-500/45 shadow-[0_0_18px_rgba(16,185,129,0.85)]'
                 : wingsDeployedOrDeploying
-                ? 'border-emerald-300/90 bg-emerald-950/75 shadow-[0_0_12px_rgba(16,185,129,0.5)]'
-                : 'border-emerald-400/75 bg-emerald-950/70 shadow-[0_4px_14px_rgba(0,0,0,0.55)]'
-            } backdrop-blur-md`}
+                ? 'border-emerald-300/90 bg-emerald-950/85 shadow-[0_0_12px_rgba(16,185,129,0.5)]'
+                : 'border-emerald-400/75 bg-emerald-950/85 shadow-[0_4px_14px_rgba(0,0,0,0.55)]'
+            }`}
           >
             <div
               style={{ width: 'calc(var(--mc-btn) - 12px)', height: 'calc(var(--mc-btn) - 12px)' }}
@@ -551,8 +551,8 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
             className={`relative flex shrink-0 items-center justify-center rounded-full border-[1.5px] transition-all duration-100 ${
               brakePressed
                 ? 'scale-95 border-sky-200 bg-blue-500/50 shadow-[0_0_18px_rgba(59,130,246,0.85)]'
-                : 'border-blue-400/80 bg-blue-950/70 shadow-[0_4px_14px_rgba(0,0,0,0.55)]'
-            } backdrop-blur-md`}
+                : 'border-blue-400/80 bg-blue-950/85 shadow-[0_4px_14px_rgba(0,0,0,0.55)]'
+            }`}
           >
             <div
               style={{ width: 'calc(var(--mc-btn) - 12px)', height: 'calc(var(--mc-btn) - 12px)' }}

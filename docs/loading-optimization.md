@@ -3,6 +3,85 @@
 These optimizations preserve the original city geometry, texture assets and stationary quality
 presets. Toronto remains on its upstream WebGPU renderer; no WebGL2 fallback is planned.
 
+## GPU, RAM and load-time pass (2026-12-29)
+
+These changes keep the city geometry, texture assets, quality presets and visuals. Nothing here
+lowers draw resolution, streaming radius, LOD or texture size.
+
+- **HUD glass without backdrop blur:** `.hud-glass` and the HUD, picker and mobile pills no
+  longer use `backdrop-filter`. Blurring a live WebGL canvas makes the browser re-sample and blur
+  the scene behind every panel each frame. The panels keep the same shape, border, highlight and
+  shadow with a slightly more opaque dark fill (`rgba(11, 14, 20, 0.85)` instead of 0.72 + a
+  12 px blur), so contrast stays the same and the blur work is gone in all four cities.
+- **Supercar draw calls:** the Aurelia model has 537 meshes. `SupercarModel` now merges static
+  opaque parts that share a material and vertex layout into one mesh per group. The wheels are
+  moved out of the body tree before the merge, the door pivots are skipped by identity, and the
+  wing rig parts are found by comparing transforms at wing progress 0 and 0.5. They and the 40
+  crumple shells stay separate, so wing and door animation, paint changes and crash deformation
+  are unchanged. The car drops from 537 to 315 meshes and the host
+  overlay draws 250 instead of 472 calls per frame (measured); each city engine keeps its own draw
+  calls.
+- **Crumple buffers:** the 40 crumple shells keep their local-space vertex copy as one
+  `Float32Array` (3 floats per vertex) instead of one `Vector3` per vertex. That covers ~120k
+  vertices: about 1.4 MB instead of several MB of heap objects for the GC at startup. The camera
+  math uses scratch vectors instead of two new `Vector3`s per frame.
+- **Unused world textures removed:** `generateWorldTextures()` now paints only the 6-face
+  reflection cube, which is all the car uses in every real city. The 11 facade/road canvas
+  textures belonged to an old local Manhattan fallback and nothing read them, so their painters
+  are deleted (about 360 lines). This removes about 11 MB of canvas pixel memory and the painting
+  work they did on every start, and the texture module is much smaller.
+- **Car built during city load:** the host now creates the texture set and `SupercarModel`
+  before it awaits the city, so car setup overlaps the city frame's downloads and streaming
+  instead of running after them. The shader precompile still runs once both are ready.
+- **GPU context release:** one `release()` helper now owns renderer teardown for every exit from
+  a city: the picker, another city, a fault that unmounts the frame, and a load error or retry
+  (the `catch` path). It calls `renderer.dispose()` and then `renderer.forceContextLoss()`, so
+  the car buffers, reflection target and MSAA buffers are freed at once instead of waiting for
+  GC, and rapid city switching does not pile up live WebGL contexts. `public/game-fault.js`
+  ignores `webglcontextlost` for canvases marked `data-aero-release="1"` (set only by that
+  helper); a real context loss still reports.
+- **Web fonts:** the Google Fonts stylesheet loads with `rel="preload"` + `onload` and a
+  `<noscript>` fallback, so it no longer blocks first paint or the module script. `display=swap`
+  is unchanged and the loading bay covers the short font swap.
+- **Cache headers:** `vercel.json` serves `/models/(.*)` (Manhattan data, 12 MB) and
+  `/cities/(.*)` (picker snapshots) with `public, max-age=86400`, so repeat visits within a day
+  skip the download and the browser revalidates after that. These URLs are not versioned, so the
+  rules do not use `immutable`.
+- **D.C. boot:** `external.init` loads the street-name map (`MapData`: ~215 KB of JSON plus its
+  grid index) in the background instead of awaiting it before any static module starts; district
+  labels read "WASHINGTON, D.C." until it arrives. The ready hold is 4 idle polls (~0.3 s)
+  instead of 9 (~0.6 s). `public/dc/app.js` was rebuilt from the pinned checkout with
+  `scripts/open-dc-integration.patch`; its data files are unchanged.
+
+### Checked in the preview browser (2026-12-29, Chromium, dev server, software GL)
+
+- Picker (`/`): 0 elements with a computed `backdrop-filter` (13 before); the Google Fonts sheet
+  loads as `preload` and becomes a stylesheet after load, so it is no longer render-blocking;
+  heap 8.2 MB (8.8 MB before). FCP 0.47 s and DOMContentLoaded 1.0 s on a warm run (1.17 s and
+  2.99 s on the cold baseline run), so the timing difference is only indicative.
+- Host `/?city=dc` reached `ready` with no fault overlay and 0 blurred elements (11 before).
+  Host renderer: 250 draw calls (472 before), 247 geometries (460 before), 335,766 triangles,
+  19 textures, 42 programs. Car: 315 meshes (537 before), 33 of them merged, same 394,972
+  vertices; the 40 crumple shells use a `Float32Array` local copy. The wing test (progress 0 → 1)
+  moved 82 meshes, none of them merged. Before/after screenshots of the spawn view show the same
+  car, lighting, HUD and D.C. street; the HUD panels are now solid instead of blurred.
+- D.C. load in this VM: `start-to-city` 124.3 s and `start-to-ready` 151.5 s on a cold run,
+  120.7 s and 136.2 s on a warm run, 120.6 s and 133.6 s on the final run (baseline 118.5 s and
+  135.0 s). These single runs are within VM noise, so no load-time gain was measured here.
+  Heap at `ready` in a fresh tab: 175.5 MB and 204.6 MB on two runs (baseline 211.3 MB); a
+  reused tab reports 470–504 MB across navigations, so heap samples are indicative only.
+- Releasing a city: dispatching `aero-game-stopped` on the running D.C. frame returned to the
+  picker with 0 canvases, 0 iframes, 0 dialogs and no fault panel, so the intentional
+  `renderer.forceContextLoss()` is not reported as a crash (checked again after the teardown
+  helper was unified). The standalone `/dc/index.html?q=low` also reached `ready` with the
+  rebuilt bundle.
+- Limits: this VM has no hardware GPU. San Francisco and Toronto could not be loaded here
+  (`?city=sf` reports a WebGPU device loss, `?city=toronto` reports WGSL `f16` not allowed); both
+  upstream engines use WebGPU and neither was changed. Real-hardware frame rate, phones/tablets
+  and the `vercel.json` cache headers in production were not checked. `npx tsc --noEmit`, the
+  host build and the Node tests (including `tests/perf-budget.test.mjs` and
+  `tests/game-fault.test.mjs`) pass.
+
 ## Changes
 
 - Removed the single-file Vite output. Hashed JS/CSS can be cached independently; the car and
@@ -35,7 +114,7 @@ presets. Toronto remains on its upstream WebGPU renderer; no WebGL2 fallback is 
   spawn tiles of the reduced view (up to 8 tile requests in flight, 200 ms build budget per
   frame). The loader reports the real tile fraction; buildings, trees, props, signs and wider
   rings continue streaming after `ready` (4 ms build budget per frame, 5 requests in flight).
-  An idle hold of ~0.6 s or a 90 s cap ends the wait.
+  An idle hold of ~0.3 s (four idle polls at 80 ms) or a 90 s cap ends the wait.
 - **Adaptive tiers:** Auto starts at `medium` on desktop, but at `low` on phones/tablets and on
   low-power desktops (4 GB device memory or less, or 4 cores or less). It steps up after 10 s
   above 56 FPS and down after 3 s below 40 FPS (5 s / 8 s settle windows). Manual Performance =
