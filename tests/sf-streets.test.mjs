@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 // Before flattening these hillside tiles had sidewalks rising up to 8 m above the
 // adjacent flat road; the road-projected height rebuild removes those lateral cliffs.
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const tilesDir = path.join(root, 'public/sf/r/d00dbeec96/world/tiles');
+const tilesDir = path.join(root, 'public/sf/r/846f5e542d/world/tiles');
 const TYPES = {
   uint8: [Uint8Array, 1], int8: [Int8Array, 1],
   uint16: [Uint16Array, 2], int16: [Int16Array, 2],

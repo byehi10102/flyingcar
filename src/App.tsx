@@ -13,6 +13,7 @@ import { CityId, cityFromQuery, setCityQuery, CITIES } from './cities';
 import { siteCityEnabled, setShoreProbe, SITE_FRAME_PATH } from './world/siteCity';
 import { loadSanFranciscoCity, SF_FRAME_PATH, SfSiteWindow } from './world/SanFranciscoCity';
 import { loadTorontoCity, TOR_FRAME_PATH, TorontoSiteWindow } from './world/TorontoCity';
+import { loadWashingtonDcCity, DC_FRAME_PATH, DcSiteWindow } from './world/WashingtonDcCity';
 import { gameToLocal } from './manhattan/world/siteCoords';
 import { QualitySetting, loadQualitySetting, saveQualitySetting, rendererPixelRatio, applySiteQuality, motionResolutionScale, applyMotionQuality } from './quality';
 import { markCityLoad } from './loadingMetrics';
@@ -84,6 +85,14 @@ function detectMobileOrTabletDevice(): boolean {
   return false;
 }
 
+function preparingText(id: CityId, restarting = false): string {
+  const verb = restarting ? 'Restarting' : 'Preparing';
+  if (id === 'sf') return `${verb} San Francisco model`;
+  if (id === 'toronto') return `${verb} Toronto model`;
+  if (id === 'dc') return `${verb} Washington, D.C. model`;
+  return `${verb} real Manhattan dataset`;
+}
+
 export function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const siteFrameRef = useRef<HTMLIFrameElement | null>(null);
@@ -112,30 +121,14 @@ export function App() {
   const [loading, setLoading] = useState<{ text: string; fraction: number; error?: string } | null>(() => {
     const initial = cityFromQuery();
     if (!initial) return null;
-    return {
-      text:
-        initial === 'sf'
-          ? 'Preparing San Francisco model'
-          : initial === 'toronto'
-            ? 'Preparing Toronto model'
-            : 'Preparing real Manhattan dataset',
-      fraction: 0,
-    };
+    return { text: preparingText(initial), fraction: 0 };
   });
 
   const handleSelectCity = useCallback((id: CityId) => {
     setCityQuery(id);
     setMinimap(null);
     setLoadAttempt((n) => n + 1);
-    setLoading({
-      text:
-        id === 'sf'
-          ? 'Preparing San Francisco model'
-          : id === 'toronto'
-            ? 'Preparing Toronto model'
-            : 'Preparing real Manhattan dataset',
-      fraction: 0,
-    });
+    setLoading({ text: preparingText(id), fraction: 0 });
     setCityId(id);
   }, []);
 
@@ -149,15 +142,7 @@ export function App() {
   const handleRetryCity = useCallback(() => {
     if (!cityId) return;
     setLoadAttempt((n) => n + 1);
-    setLoading({
-      text:
-        cityId === 'sf'
-          ? 'Restarting San Francisco model'
-          : cityId === 'toronto'
-            ? 'Restarting Toronto model'
-            : 'Restarting real Manhattan dataset',
-      fraction: 0.02,
-    });
+    setLoading({ text: preparingText(cityId, true), fraction: 0.02 });
   }, [cityId]);
 
   const handleQualityChange = useCallback((q: QualitySetting) => {
@@ -298,6 +283,7 @@ export function App() {
           if (!siteWin) return;
           const isSf = cityId === 'sf';
           const isToronto = cityId === 'toronto';
+          const isDc = cityId === 'dc';
           if (cityId === 'manhattan') {
             const world = siteWin.__siteCtx?.world;
             if (world?.footing && !siteWin.__shoreHooked) {
@@ -321,12 +307,13 @@ export function App() {
             };
             return;
           }
-          const [lx, lz] = isSf
+          const direct = isSf || isDc;
+          const [lx, lz] = direct
             ? [camera.position.x, camera.position.z]
             : gameToLocal(camera.position.x, camera.position.z);
           const q = camera.quaternion;
           // BikeNYC otherwise prioritizes its parked rider's map eye over the external camera.
-          if (!isSf && siteWin.__siteCtx && physicsRef.current) {
+          if (!direct && siteWin.__siteCtx && physicsRef.current) {
             const car = physicsRef.current.position;
             const [x, z] = gameToLocal(car.x, car.z);
             siteWin.__siteCtx.eye = streamEye.set(x, car.y, z);
@@ -474,6 +461,24 @@ export function App() {
             return;
           }
           cityWorld = sf;
+        } else if (cityId === 'dc') {
+          // Washington, D.C.: open-dc city model built into public/dc (see scripts/build-dc-site.mjs).
+          const dcWin = siteFrameRef.current?.contentWindow as unknown as DcSiteWindow | null;
+          if (!dcWin) throw new Error('Washington, D.C. city frame unavailable');
+          if (!disposed) setLoading({ text: 'Starting Washington, D.C. city engine', fraction: 0.05 });
+          const dc = await loadWashingtonDcCity(
+            dcWin,
+            (text, fraction) => {
+              if (!disposed) setLoading({ text, fraction: Math.min(0.94, 0.06 + fraction * 0.88) });
+            },
+            () => disposed
+          );
+          if (disposed || !dc) {
+            if (!disposed) throw new Error('Washington, D.C. city failed to load');
+            renderer.dispose();
+            return;
+          }
+          cityWorld = dc;
         } else {
           // Toronto: built from github.com/hhaidar/toronto-simulator and served from public/toronto.
           const torWin = siteFrameRef.current?.contentWindow as unknown as TorontoSiteWindow | null;
@@ -956,13 +961,13 @@ export function App() {
     return <CitySelect onSelect={handleSelectCity} quality={quality} onQualityChange={handleQualityChange} />;
   }
 
-  const framePath = cityId === 'sf' ? SF_FRAME_PATH : cityId === 'toronto' ? TOR_FRAME_PATH : SITE_FRAME_PATH;
-  const frameTitle = cityId === 'sf' ? 'San Francisco city' : cityId === 'toronto' ? 'Toronto city' : 'BikeNYC city';
+  const framePath = cityId === 'sf' ? SF_FRAME_PATH : cityId === 'toronto' ? TOR_FRAME_PATH : cityId === 'dc' ? DC_FRAME_PATH : SITE_FRAME_PATH;
+  const frameTitle = cityId === 'sf' ? 'San Francisco city' : cityId === 'toronto' ? 'Toronto city' : cityId === 'dc' ? 'Washington, D.C. city' : 'BikeNYC city';
   const cityName = CITIES.find((c) => c.id === cityId)?.name ?? cityId;
 
   return (
     <div className="relative h-dvh w-screen overflow-hidden bg-black select-none">
-      {/* Real city renderer: BikeNYC Manhattan, RideAroundSF San Francisco or Toronto Simulator */}
+      {/* Real city renderer: BikeNYC Manhattan, RideAroundSF San Francisco, Toronto Simulator or Open DC */}
       {siteCity && (
         <iframe
           key={`${cityId}-${loadAttempt}`}

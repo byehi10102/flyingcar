@@ -1,6 +1,6 @@
-# City mirrors — what is embedded and how it was verified (2026-12-25)
+# City mirrors — what is embedded and how it was verified (2026-12-28)
 
-All three cities run the real city engine underneath the game's WebGL canvas (the car, HUD,
+All four cities run the real city engine underneath the game's WebGL canvas (the car, HUD,
 physics and minimap stay in this repo):
 
 | City | Engine embedded | Location | Size |
@@ -8,6 +8,7 @@ physics and minimap stay in this repo):
 | Manhattan | BikeNYC (bikenyc.netlify.app) | `public/bikenyc/` + `public/models/…` | 105 MB |
 | San Francisco | RideAroundSF (ridearoundsf.com) | `public/sf/` | 130 MB |
 | Toronto | toronto-simulator built from GitHub | `public/toronto/` | 302 MB |
+| Washington, D.C. | Open DC built from GitHub | `public/dc/` | 396 MB (3,210 files, lean entry) |
 
 Each iframe is same-origin, drawn beneath a transparent Three.js canvas (`App.tsx`), and receives
 the camera pose through a small hook (`__extCam`; SF uses its public `scoot.ctx.cameraman`).
@@ -32,15 +33,37 @@ Nothing is downloaded from the original sites at runtime.
 - Quality hook: `__siteCtx.quality.ratio` + `resize` → renderer pixel ratio (verified: 1.5 auto →
   0.7 Performance → 1.0 Balanced → 2 Ultra → 1.5 Auto; canvas 1366×768 → 956×537 at Performance).
 
-## San Francisco — RideAroundSF mirror
+## San Francisco — RideAroundSF mirror (re-mirrored 2026-12-28)
 
-- `public/sf/index.html` wraps the site build `r/d00dbeec96/` (base href, hidden site UI) and
-  loads the site's real `assets/index-CO8NRnMx.js` and its lazy chunks/workers. Its own
+- `public/sf/index.html` wraps the live site build `r/846f5e542d/` (base href, hidden site UI) and
+  loads the site's real `assets/index-CcxuHPv6.js` and its lazy chunks/workers. Its own
   `skip=journey,rider,sound,guide,phone,cars,people,wheels,cab,camps,wear,tags,market,life,trail,yards,fuel,freeway`
   list leaves the city, terrain, buildings, trees and street furniture in place.
-- Completeness check against the captured live site (2026-12-23):
+- Re-mirror check (2026-12-28, live `ridearoundsf.com` build `846f5e542d`, replaced the Dec-23
+  `d00dbeec96` / `index-CO8NRnMx.js` build):
+  - `assets/` holds 69 files: the entry, the 58 HTML-referenced chunks/styles, lazy chunks and the
+    workers `load.worker-DojKSXft.js`, `skins.worker-CKBe68AJ.js`, `work.worker-BCpnaIk-.js`,
+    `noise.worker-BgM0PUGG.js`, `pack.worker-op1JSQAq.js`, `worker-DTBm2nFP.js` and
+    `worker-Dort9sV4.js`. A closure scan over every downloaded JS/CSS file finds 0 unresolved
+    chunk/style references;
+  - the 183 static files (textures, data tables, `journey/`, `world/index.json`, `world/graph.bin`,
+    `world/far.bin`) were re-fetched and are byte-identical to the Dec-23 mirror; the new build
+    also loads `credits.json`, `journey/search.bin`, `journey/firms.bin` and `guide/lanes.bin`,
+    which were added;
+  - all 2,254 live `world/tiles/*.bin` files are byte-identical to the unpatched tiles in git
+    history (`0489e6a`), so the patched world data (flat streets, pass-2 fixes, hidden lamp masts
+    in `freeway/freeway.bin`) is kept unchanged;
+  - `window.scoot.ctx` keeps the `world` / `graph` / `governor` / `camera` hooks and the
+    governor keeps `pick('low' | 'mid' | 'high' | '')` and a `burn` getter/setter, so the host
+    adapter and Quality bar need no change. Checked in the preview browser with the host's
+    frame URL (`/sf/index.html?skip=…&at=2590.68,-2457.59,81`): `window.scoot.ready` true,
+    `error` 0, 97 resource requests with 0 failed responses, `ctx` exposes `renderer`, `scene`,
+    `camera`, `graph` (22,943 edges), `world` (26 tiles resident, settled) and `governor`;
+    `pick('low')` / `pick('high')` / `pick('')` and the `burn` setter respond as the Quality bar
+    expects (fixed true/false, burn 0.92 → 1.25 → 1).
+- Completeness check against the captured live site (2026-12-23, data unchanged in the 2026-12-28
+  build):
   - all 58 asset/stylesheet references in the live HTML exist in the mirror;
-  - all 57 hashed chunks/fonts referenced by `index-CO8NRnMx.js` exist;
   - `world/index.json` lists **2,254 tiles** and `world/tiles/` contains exactly those 2,254
     files (80.2 MB; `world/graph.bin` 600 KB and `world/far.bin` 1.39 MB also present);
   - the 67 `*.s.webp` small texture variants (6.2 MB) the site requests only in its low/slim
@@ -62,7 +85,8 @@ Nothing is downloaded from the original sites at runtime.
   evidence `ev_9d9a6191f85962b34348341c8405bbbed1a9528349541ab182b3b1d2178451c3`): the page loads 86
   scripts; the inner frame is `/sf/index.html?skip=…&at=2590.68,-2457.59,81` (the inspection
   snapshot had `&q=high`, since removed) and all
-  SF scripts come from `http://localhost:5173/sf/r/d00dbeec96/assets/…` (e.g.
+  SF scripts come from `http://localhost:5173/sf/r/d00dbeec96/assets/…` (Dec-23 build; now
+  `r/846f5e542d/`, e.g.
   `clear-BucWk8hK.js`, …). `analyze_web_bundle` was attempted on the same target but the REA
   process ran out of memory on Three.js + the SF bundle; the passive inspection evidence above
   is the retained result. `ev_64628f90…` is the REA target listing of the live site.
@@ -71,13 +95,11 @@ Nothing is downloaded from the original sites at runtime.
 - Quality hook: the site's own governor `scoot.ctx.governor.pick('low' | 'mid' | 'high' | '')`
   plus a `burn` multiplier for Ultra (verified: auto `mid` share .85 → Performance `low`
   .69 → Balanced `mid` .85 → Ultra `high` burn 1.25, pixel ratio 1.25 → Auto unfixed).
-- **Live drift**: when checked on 2026-12-25 the live site had deployed a newer entry bundle
-  (`assets/index-XewMsw2v.js`, plus renamed chunks) than the mirrored Dec-23 build
-  (`index-CO8NRnMx.js`). Direct access to `ridearoundsf.com` from this machine was blocked at
-  TLS by the ISP during verification (reader proxy and CDX snapshot were used to confirm the
-  new hash), so the mirror was not re-downloaded. The mirrored build is complete and playable;
-  re-mirror when the network allows. Tiles are addressed by grid coordinate
-  (`world/tiles/<i>_<j>.bin`), so compare `world/index.json` after a re-mirror.
+- **Live drift**: the Dec-25 drift (live `index-XewMsw2v.js` vs the mirrored Dec-23
+  `index-CO8NRnMx.js`) is resolved: the 2026-12-28 re-mirror captured build `846f5e542d`
+  (`assets/index-CcxuHPv6.js`). Tiles are addressed by grid coordinate
+  (`world/tiles/<i>_<j>.bin`); `world/index.json` was identical, so the patched tiles carried
+  over. Compare `world/index.json` and the tile hashes again after a future re-mirror.
 
 ### San Francisco — street audit and fixes (2026-12-25)
 
@@ -156,6 +178,9 @@ matches the checked-in tiles byte-for-byte; 2,254 tiles still present, 80 MB).
   junction width stubs; moves 447 `p_pos` props + 351 trees to kerbs (codec roundtrip-verified);
   hides 276 elevated props and 770 freeway lamp masts (`lk` bit in `freeway.bin`, incl. Bristol
   Court `6461,-4548.9`); carving skips the outer 12 m of every deck so abutments meet grade.
+  Known limit: the script reads the runtime-exported `sf-graph.json` (pass its path as the first
+  argument; the default is a personal Windows temp path). That export is not stored in the
+  mirror, so re-running pass 2 needs a fresh graph export from the site.
 - `SanFranciscoCity`: busway tunnels (Transbay) get decks in `fixTunnels`; `groundAt` is level
   aware (0.3 m snap-up cap + highest deck below the car); `fixRoadWidths()` normalises
   disconnected width stubs; the tunnel shell is gated on the camera being inside the bore.

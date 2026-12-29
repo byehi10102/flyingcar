@@ -44,7 +44,10 @@ into 143 spatial tiles per quality tier; city-only startup downloads and uploads
 intersecting a 1.9 km circle around spawn (950 m on handhelds), keeping its horizon visible.
 The circle follows the chase camera, expands with altitude, and restores evicted tiles from their
 content-hashed cached files when revisiting. Toronto still builds the shared base map, terrain,
-landmarks and collision data at startup.
+landmarks and collision data at startup. Washington, D.C. builds only the ground/street tiles and
+landmark near its spawn before the game starts; buildings, trees, props, signs and far tiles keep
+streaming in around the car afterwards. Its bundle leaves out the open-dc player, traffic, people,
+buses, metro, audio and UI modules entirely.
 
 Runtime faults show a full-screen message with **Try again** and **Choose another city**. This
 includes the host and same-origin city frames, unhandled rejections, reported engine errors,
@@ -54,22 +57,26 @@ A slim **Quality** bar sits in the HUD (under the quick-action buttons) and on t
 **Auto** (default), **Performance**, **Balanced**, **Ultra**. The choice is saved in
 `localStorage` (`aero.quality`) and applied live without reloading the city (`src/quality.ts`):
 
-| Setting | Car canvas (Three.js) | Manhattan (BikeNYC) | San Francisco (RideAroundSF) | Toronto |
-|---|---|---|---|---|
-| Auto | DPR capped at 1.5 | site default ratio (1.5) | site's adaptive governor (low + slim on phones) | desktop detail floor at rung 6; native phone caps |
-| Performance | 0.75× | ratio capped at 0.7 | governor `low` | preset `performance` |
-| Balanced | 1× | ratio capped at 1.0 | governor `mid` | preset `balanced` |
-| Ultra | 2× | ratio 2.0 | governor `high` + 1.25 burn | preset `ultra` |
+| Setting | Car canvas (Three.js) | Manhattan (BikeNYC) | San Francisco (RideAroundSF) | Toronto | Washington, D.C. (Open DC) |
+|---|---|---|---|---|---|
+| Auto | DPR capped at 1.5 | site default ratio (1.5) | site's adaptive governor (low + slim on phones) | desktop detail floor at rung 6; native phone caps | adaptive tier: `low` on phones/tablets and low-power desktops, `medium` on other desktops; steps up/down with frame rate |
+| Performance | 0.75× | ratio capped at 0.7 | governor `low` | preset `performance` | `low` tier |
+| Balanced | 1× | ratio capped at 1.0 | governor `mid` | preset `balanced` | `medium` tier |
+| Ultra | 2× | ratio 2.0 | governor `high` + 1.25 burn | preset `ultra` | `ultra` on desktop, `medium` on phones |
 
 Auto is hands-off: each embedded engine keeps its own adaptive ladder and only the car renderer
 uses a fixed DPR cap. Phones and tablets get each engine's own lighter mode automatically —
 BikeNYC's `phone` tier (its lighter texture set is mirrored), RideAroundSF's `low` quality with
-its memory-slim mode and small `.s.webp` textures, and Toronto's `LEAN` pocket mode — and no
-engine is forced to desktop quality on handhelds.
+its memory-slim mode and small `.s.webp` textures, Toronto's `LEAN` pocket mode, and Open DC's
+`low` tier (smaller view distance, 2048 shadow map, half textures, no MSAA or ambient occlusion)
+— and no engine is forced to desktop quality on handhelds. Open DC's Auto governor measures the
+frame rate: it steps up one tier after 10 s above 56 FPS and steps down after 3 s below 40 FPS.
+Desktops with 4 GB of memory or less, or 4 CPU cores or less, start at `low`.
 
 Very fast driving (above 120 mph) or flight (above 180 mph) temporarily trims render resolution
 by at most 8% per dimension. Geometry and textures stay intact; slowing down restores normal
-resolution. Toronto retains its normal output reconstruction and building-detail floor.
+resolution. Toronto retains its normal output reconstruction and building-detail floor;
+Washington, D.C. receives the same trim.
 
 The host now uses separately cached JS/CSS and loads the car and Manhattan CityBuilder on demand.
 Toronto/SF avoid the ~2.8 MB gzip Manhattan chunk. Toronto's `cityOnly=1` also avoids constructing
@@ -78,9 +85,10 @@ sound and distant traffic renderers/shaders already disabled in the game. See
 
 ## Cities
 On first load a city picker shows a rendered snapshot of each city model. Click **Manhattan**,
-**San Francisco** or **Toronto** to load that world. `?city=manhattan`, `?city=sf` or
-`?city=toronto` skips the picker for direct links. The picker snapshots live in `public/cities/` and
-are real captures of the three city renderers.
+**San Francisco**, **Toronto** or **Washington, D.C.** to load that world. `?city=manhattan`,
+`?city=sf`, `?city=toronto` or `?city=dc` skips the picker for direct links. The picker snapshots
+live in `public/cities/` and show the four city models (Washington, D.C. uses Open DC's own
+Capitol image).
 
 ### Manhattan
 The city is the actual Manhattan renderer and world packs served by https://bikenyc.netlify.app/, bundled
@@ -181,12 +189,40 @@ a link to the repository (shown in the city picker and README) and forbids viole
 `docs/toronto-simulator-reference.md` is the source-level guide for adding NPCs, pedestrians,
 cars, weather, time of day, seasons and audio from the upstream repo (exact files, `sim.*`
 methods and what to change in `disableNpcs()`); `docs/mirror-verification.md` records the
-completeness and in-game checks for all three city mirrors.
+completeness and in-game checks for the other city mirrors.
 
-Note: `dist/index.html` still needs the `dist/bikenyc/`, `dist/sf/`, `dist/toronto/`,
+### Washington, D.C.
+Washington, D.C. is the real District city model from
+[gregmiller00/open-dc](https://github.com/gregmiller00/open-dc) (pinned commit in
+`scripts/open-dc-pin.txt`), built into `public/dc/` by
+`node scripts/build-dc-site.mjs <checkout>`. The site's own changes are recorded in
+`scripts/open-dc-integration.patch`: it bundles a lean entry (`src/main-dc.js`) with only the
+external bridge, ground, grass, landmarks, buildings, trees, props, signs and bikeway modules,
+loads only the low (320 px) or standard (640 px) texture set, logs recoverable asset load
+failures as warnings, adds an auto-tier governor, and exposes `window.__dc` (`setQuality`, `groundAt`,
+`isWaterAt`, `roofAt`, `inside`, `resolveVehicle`, `districtName`, `stats`) and
+`window.__dcBoot` (stage, text, fraction, ready, error, tier) for the host game. The standalone
+`public/dc/index.html` accepts `?q=low|medium|high|ultra` (fix one tier, skip the governor) and
+`?debug` (log startup stages to the console).
+
+DC world coordinates are game coordinates directly (x east, y up, z south, no transform). The
+host feeds its chase camera to the site through `window.__extCam` and the site renders around it.
+Physics queries the live engine: ground, sidewalks, water (Tidal Basin and Potomac), building
+walls, roofs and landmark colliders all come from `window.__dc`; `resolveVehicle` runs open-dc's
+own `Physics.push` collision pass. Spawn is on Pennsylvania Avenue NW facing the Capitol; the
+minimap uses the site's full map image (`dc/ui/map/all.webp`), and district names come from its
+`where` data. The site runs without the open-dc player, traffic, pedestrians, buses, audio or UI.
+
+`public/dc/` holds about 396 MB of trimmed city data (ground, building, sign, prop, tree,
+landmark, texture and navigation tiles) plus the 1.4 MB bundle. Open DC is MIT licensed; map data
+is © OpenStreetMap contributors and DC OCTO (CC BY 4.0). The licence files are bundled in
+`public/dc/` (`LICENSE`, `DATA_LICENSES.md`, `THIRD_PARTY_NOTICES.txt`) and the credit
+**Open DC** is shown in the city picker.
+
+Note: `dist/index.html` still needs the `dist/bikenyc/`, `dist/sf/`, `dist/toronto/`, `dist/dc/`,
 `dist/models/` and `dist/cities/` folders next to it when served. `vercel.json` adds immutable
-cache headers for the hashed engine folders. All embedded city datasets are third-party assets;
-check their licences before redistributing.
+cache headers for the hashed engine folders and for `/dc/(data|ui)/`. All embedded city datasets
+are third-party assets; check their licences before redistributing.
 
 ## Controls
 
@@ -210,13 +246,16 @@ wings, keep the descent gentle, and touch down under ~185 MPH.
 - `src/App.tsx` — city picker flow, renderer, lighting, input bindings, game loop
 - `src/cities.ts`, `src/components/CitySelect.tsx` — selectable cities and the first-load picker
 - `src/physics/PhysicsEngine.ts` — driving, flight, collisions, damage, chase camera, telemetry
-- `src/world/CityWorld.ts` — the city interface shared by both playable cities
+- `src/world/CityWorld.ts` — the city interface shared by all playable cities
 - `src/world/ManhattanCity.ts` — BikeNYC Manhattan provider
 - `src/world/SanFranciscoCity.ts` — RideAroundSF San Francisco provider (physics hooks + minimap)
 - `src/world/TorontoCity.ts` — Toronto simulator provider (physics, minimap, engine host)
+- `src/world/WashingtonDcCity.ts` — Open DC Washington, D.C. provider (physics bridge, minimap, loader)
 - `src/quality.ts`, `src/components/SettingsBar.tsx` — global quality setting + UI and per-engine hooks
 - `scripts/build-toronto-site.mjs` — rebuilds `public/toronto/` from a toronto-simulator checkout
 - `scripts/toronto-simulator-extcam.patch`, `scripts/toronto-simulator-pin.txt` - the upstream source hooks + commit pin
+- `scripts/build-dc-site.mjs` — rebuilds `public/dc/` from an open-dc checkout
+- `scripts/open-dc-integration.patch`, `scripts/open-dc-pin.txt` - the open-dc source changes + commit pin
 - `docs/toronto-simulator-reference.md` — guide to NPCs, pedestrians, cars, weather, time of day and seasons
 - `docs/mirror-verification.md` — mirror completeness, REA inspection and in-game checks for all cities
 - `docs/toronto-rea-findings.md` — earlier REA notes on the site's weather/time/NPC logic

@@ -5,11 +5,11 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const sf = path.join(root, 'public', 'sf');
-const base = path.join(sf, 'r', 'd00dbeec96');
+const base = path.join(sf, 'r', '846f5e542d');
 
 const html = fs.readFileSync(path.join(sf, 'index.html'), 'utf8');
-assert.match(html, /<base href="\.\/r\/d00dbeec96\/">/, 'SF iframe must resolve assets relative to the public base');
-assert.match(html, /assets\/index-CO8NRnMx\.js/, 'SF main bundle tag missing');
+assert.match(html, /<base href="\.\/r\/846f5e542d\/">/, 'SF iframe must resolve assets relative to the public base');
+assert.match(html, /assets\/index-CcxuHPv6\.js/, 'SF main bundle tag missing');
 assert.match(html, /#ui\{display:none!important\}/, 'SF HUD overlay must stay hidden');
 
 const index = JSON.parse(fs.readFileSync(path.join(base, 'world', 'index.json'), 'utf8'));
@@ -23,9 +23,9 @@ assert.equal(missing, 0, `${missing} SF world tiles are missing or truncated`);
 
 const required = [
   'world/index.json', 'world/graph.bin', 'world/far.bin',
-  'assets/index-CO8NRnMx.js', 'assets/worker-Dort9sV4.js', 'assets/worker-DTBm2nFP.js',
+  'assets/index-CcxuHPv6.js', 'assets/worker-Dort9sV4.js', 'assets/worker-DTBm2nFP.js',
   'assets/pack.worker-op1JSQAq.js', 'assets/skins.worker-CKBe68AJ.js',
-  'assets/load.worker-C3-yCOh_.js', 'assets/noise.worker-BgM0PUGG.js',
+  'assets/load.worker-DojKSXft.js', 'assets/work.worker-BCpnaIk-.js', 'assets/noise.worker-BgM0PUGG.js',
   'blocks/brick.webp', 'ground/l0.webp', 'ground/marks.webp', 'ground/posts.bin',
   'far/hills.bin', 'far/city.webp', 'trees/trees.bin', 'trees/color.webp',
   'bridges/bridges.bin', 'furniture/city.bin', 'furniture/glyphs.png',
@@ -39,7 +39,7 @@ for (const rel of required) {
 }
 
 // The phone mapping must resolve to real WebP files, not the dev server's HTML fallback.
-const bundle = fs.readFileSync(path.join(base, 'assets/index-CO8NRnMx.js'), 'utf8');
+const bundle = fs.readFileSync(path.join(base, 'assets/index-CcxuHPv6.js'), 'utf8');
 const smallMap = bundle.match(/M8=new Set\(`([^`]+)`\.split/);
 assert.ok(smallMap, 'SF small-texture manifest missing');
 const smallNames = smallMap[1].split('.').map(name => `${name}.s.webp`);

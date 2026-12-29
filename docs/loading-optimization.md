@@ -21,6 +21,60 @@ presets. Toronto remains on its upstream WebGPU renderer; no WebGL2 fallback is 
   Geometry LOD, texture assets and streaming radius are unchanged. Toronto output reconstruction
   resolution is unchanged. User quality selections remain active.
 
+## Washington, D.C. (2026-12-28)
+
+- **Lean entry:** `scripts/build-dc-site.mjs` bundles `src/main-dc.js` from the pinned open-dc
+  checkout (1.43 MB minified) with only the external bridge, ground, grass, landmarks, buildings,
+  trees, props, signs and bikeway modules. The upstream player, traffic, pedestrians, buses,
+  metro, audio, life, road, signal and UI modules are not bundled. `public/dc/` holds 3,210 files
+  (396 MB) of trimmed original data; traffic, people, bus, metro, life, road, places and per-tile
+  minimap images are not copied. Recoverable asset failures in ground maps, far ground, tree
+  planting, textures, landmark LODs and the building worker are logged with `console.warn`, so a
+  missing or failed decoration does not trigger the fatal fault overlay.
+- **Boot gate:** the iframe streams at 0.6× view distance and waits only for textures and the
+  spawn tiles of the reduced view (up to 8 tile requests in flight, 200 ms build budget per
+  frame). The loader reports the real tile fraction; buildings, trees, props, signs and wider
+  rings continue streaming after `ready` (4 ms build budget per frame, 5 requests in flight).
+  An idle hold of ~0.6 s or a 90 s cap ends the wait.
+- **Adaptive tiers:** Auto starts at `medium` on desktop, but at `low` on phones/tablets and on
+  low-power desktops (4 GB device memory or less, or 4 cores or less). It steps up after 10 s
+  above 56 FPS and down after 3 s below 40 FPS (5 s / 8 s settle windows). Manual Performance =
+  `low`, Balanced = `medium`, Ultra = `ultra` on desktop and `medium` on handhelds (which never
+  exceed `low` in Auto). Tier changes rebuild the site's post chain; textures reload only when
+  switching between `low` (320 px, anisotropy 2) and the 640 px tiers (anisotropy 4). The host's
+  speed-based motion scale (0.92–1) is forwarded through `__aeroMotionScale`, the same as San
+  Francisco, and scales only the post-chain resolution.
+- **Collision sweep:** `resolveVehicle` integrates from the previous resolved position in steps
+  of at most 0.45 m and applies open-dc's `Physics.push` (2 iterations) after each step. This
+  replaces per-frame interpolation that could pass through a thin building wall when the car
+  covered more than about 2.4 m in one frame. If the resolved start is already inside a
+  footprint, `Physics.free` finds open ground nearby so the car is not trapped behind the walls.
+
+### Checked in the preview browser (2026-12-28, Chromium 1024×693, dev server)
+
+- The host `/?city=dc` reached `ready` with no game-fault overlay and no failed requests, and
+  showed the DC street behind the supercar, the DC minimap, the telemetry strip
+  (`PENNSYLVANIA AVENUE NW — AT 13TH STREET`, `DRIVING`), the 4-city picker at 2×2, and the
+  quality bar switching a running frame from Auto (`medium`) to Performance (`low`, 320
+  textures). Spawn was `(500, -659)` on `ROAD` at 3.76 m and driving with `W` moved the car along
+  the road.
+- The final bundle (after review cleanup, 3,210 files, no `places.json`) was checked at
+  `/dc/index.html?q=low`: `ready` at fraction 1 on the `low` tier, 141 resource requests with no
+  failed response status, water at `(-396, 180)` returning `WATER` at 2.74 m, roof at
+  `(312, -760)` returning 44.5 m, district `PENNSYLVANIA AVENUE NW — AT 13TH STREET`, and an 8 m
+  wall sweep that stopped at z = -750.31 with an outward normal, outside the footprint (the old
+  interpolation ended at z = -756 inside the building). Live tier switches on the running frame:
+  Performance → `low` (320 textures), Ultra → `ultra` (640 textures, view 1.6), Auto → `medium`
+  (640 textures, view 1.0). `window.__dc` exposes only `ready`, `mode`, `setQuality`, `groundAt`,
+  `isWaterAt`, `roofAt`, `inside`, `resolveVehicle`, `queryObstaclesNear`, `districtName` and
+  `stats`. `npx tsc --noEmit`, the host build and the Node test files pass.
+- Limits: this VM's browser rendered the two WebGL canvases at well under 1 frame/s, so frame rate,
+  high-speed driving, collisions in motion, and phones/tablets could not be measured here. The
+  ≥1280 px 4-column picker layout was checked by CSS only, not by screenshot. Water sinking at
+  DC's 2.74 m level, the inside-building escape path and live 40 FPS tier drops were not run at
+  runtime (they need a sinking car, an inside start, or a steady low frame rate). Toronto was not
+  rebuilt or retested in this session.
+
 ## Measurement limits
 
 The previous production cold-load probe took 179.6 s on the test desktop and its repeat load

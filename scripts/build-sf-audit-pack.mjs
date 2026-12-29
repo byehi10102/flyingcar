@@ -7,7 +7,7 @@ import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const SF = path.join(ROOT, 'public/sf/r/d00dbeec96/world');
+const SF = path.join(ROOT, 'public/sf/r/846f5e542d/world');
 const TILES = path.join(SF, 'tiles');
 const OUT = path.join(ROOT, 'public/sf/audit-city.bin');
 
@@ -113,7 +113,7 @@ for (const [i, j] of index.tiles) {
 let masts = 0;
 let mX = [], mZ = [], mY = [], mHidden = [];
 try {
-  const fw = decode(path.join(ROOT, 'public/sf/r/d00dbeec96/freeway/freeway.bin'), new Set(['lx', 'lz', 'ly', 'lk']));
+  const fw = decode(path.join(ROOT, 'public/sf/r/846f5e542d/freeway/freeway.bin'), new Set(['lx', 'lz', 'ly', 'lk']));
   masts = fw.lx.length;
   mX = Array.from(fw.lx, (v) => v / 10);
   mZ = Array.from(fw.lz, (v) => v / 10);

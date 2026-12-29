@@ -904,12 +904,13 @@ export class PhysicsEngine {
     this.isGrounded = false;
     this.mode = 'CRASHED';
     this.currentSurfaceType = 'WATER';
-    this.position.y = Math.min(this.position.y, 0.06);
+    const waterY = this.world.waterY;
+    this.position.y = Math.min(this.position.y, waterY + 0.06);
     this.cameraShake = 0.85;
 
     this.spawnWaterSplash(this.position, 48, 1.0);
     this.spawnShockwaveRing(
-      new THREE.Vector3(this.position.x, 0.02, this.position.z),
+      new THREE.Vector3(this.position.x, waterY + 0.02, this.position.z),
       0xdbeafe,
       6.5,
       1.25
@@ -919,8 +920,10 @@ export class PhysicsEngine {
 
   private updateSinkingState(dt: number) {
     this.sinkTimer += dt;
+    const waterY = this.world.waterY;
+    const sinkFloorY = waterY - 22;
     this.currentSurfaceType = 'WATER';
-    this.currentSurfaceHeight = -0.4;
+    this.currentSurfaceHeight = waterY - 0.4;
 
     // Hydrodynamic water drag slows forward momentum while car pitches nose-down and sinks
     const drag = Math.exp(-3.4 * dt);
@@ -931,8 +934,8 @@ export class PhysicsEngine {
     this.position.z += this.velocity.z * dt;
 
     const sinkSpeed = 1.65 + this.sinkTimer * 0.72;
-    this.velocity.y = this.position.y > -22 ? -sinkSpeed : 0;
-    this.position.y = Math.max(-22, this.position.y - sinkSpeed * dt);
+    this.velocity.y = this.position.y > sinkFloorY ? -sinkSpeed : 0;
+    this.position.y = Math.max(sinkFloorY, this.position.y - sinkSpeed * dt);
 
     this.pitch = THREE.MathUtils.lerp(this.pitch, -0.44, 2.1 * dt);
     this.roll = THREE.MathUtils.lerp(this.roll, 0.24, 1.7 * dt);
@@ -969,7 +972,7 @@ export class PhysicsEngine {
       }
     }
 
-    if (!this.underwater && this.position.y < -2.5) {
+    if (!this.underwater && this.position.y < waterY - 2.5) {
       this.scene.background = new THREE.Color(0x062d43);
       this.scene.fog = new THREE.FogExp2(0x0b4156, 0.035);
       const floor = new THREE.Mesh(
@@ -977,7 +980,7 @@ export class PhysicsEngine {
         new THREE.MeshStandardMaterial({ color: 0x183d45, roughness: 1, metalness: 0 })
       );
       floor.rotation.x = -Math.PI / 2;
-      floor.position.set(this.position.x, -22, this.position.z);
+      floor.position.set(this.position.x, sinkFloorY, this.position.z);
       this.scene.add(floor);
       this.sinkFloor = floor;
       this.underwater = true;

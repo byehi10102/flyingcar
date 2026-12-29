@@ -16,7 +16,7 @@ import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const SF = path.join(ROOT, 'public/sf/r/d00dbeec96');
+const SF = path.join(ROOT, 'public/sf/r/846f5e542d');
 const TILES = path.join(SF, 'world/tiles');
 const DEFAULT_GRAPH = 'C:/Users/jaxzc.JACKSON/AppData/Local/Temp/opencode/toronto-simulator/sf-graph.json';
 const GRAPH_JSON = process.argv[2] || DEFAULT_GRAPH;

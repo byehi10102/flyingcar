@@ -50,8 +50,10 @@ export const CitySelect: React.FC<Props> = ({ onSelect, quality, onQualityChange
         <SettingsBar tone="light" value={quality} onChange={onQualityChange} className="mt-3 sm:mt-4" />
       </header>
 
-      <div className="relative z-10 grid w-full max-w-6xl grid-cols-1 gap-4 md:grid-cols-3 md:gap-5">
-        {CITIES.map((city) => (
+      <div className="relative z-10 grid w-full max-w-6xl grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4 md:gap-5">
+        {CITIES.map((city) => {
+          const longName = city.name.length > 12;
+          return (
           <button
             key={city.id}
             type="button"
@@ -65,34 +67,37 @@ export const CitySelect: React.FC<Props> = ({ onSelect, quality, onQualityChange
               className="absolute inset-0 h-full w-full object-cover transition-transform duration-700 ease-out group-hover:scale-[1.06]"
             />
             <div className="absolute inset-0 bg-gradient-to-t from-[#05080d] via-[#05080d]/35 to-transparent" />
-            <div className="absolute inset-x-0 top-0 flex items-center justify-between p-3 sm:p-4">
-              <span className="font-mono-tech rounded bg-black/55 px-2 py-0.5 text-[9px] tracking-[0.22em] text-sky-300 uppercase backdrop-blur-sm">
+            <div className="absolute inset-x-0 top-0 p-3 sm:p-4">
+              <span className="font-mono-tech inline-block max-w-full truncate rounded bg-black/55 px-2 py-0.5 text-[9px] tracking-[0.22em] whitespace-nowrap text-sky-300 uppercase backdrop-blur-sm">
                 {city.region}
               </span>
-              <span className="font-mono-tech rounded border border-white/20 bg-black/45 px-2 py-0.5 text-[9px] tracking-[0.16em] text-slate-200 uppercase opacity-0 backdrop-blur-sm transition-opacity duration-300 group-hover:opacity-100">
+              <span className="font-mono-tech absolute top-3 right-3 rounded border border-white/20 bg-black/45 px-2 py-0.5 text-[9px] tracking-[0.16em] text-slate-200 uppercase opacity-0 backdrop-blur-sm transition-opacity duration-300 group-hover:opacity-100 sm:top-4 sm:right-4">
                 Click to play
               </span>
             </div>
             <div className="absolute inset-x-0 bottom-0 p-4 sm:p-5">
-              <div className="flex items-end justify-between gap-3">
-                <div>
-                  <h2 className="font-orbitron text-xl font-extrabold tracking-wide text-white drop-shadow-[0_2px_10px_rgba(0,0,0,0.9)] sm:text-2xl">
-                    {city.name}
-                  </h2>
-                  <p className="font-rajdhani mt-0.5 text-[12px] font-semibold tracking-wide text-sky-200 sm:text-[13px]">
-                    {city.tagline}
-                  </p>
-                  <p className="font-rajdhani mt-1 max-w-[34ch] text-[11px] leading-snug text-slate-300/85">
-                    {city.detail}
-                  </p>
-                </div>
-                <span className="font-mono-tech hidden shrink-0 rounded-md border border-sky-400/50 bg-sky-500/15 px-2 py-1.5 text-[9px] tracking-[0.16em] text-sky-200 uppercase transition-colors group-hover:bg-sky-400/25 lg:inline-block">
-                  Enter
-                </span>
-              </div>
+              <h2
+                className={`font-orbitron font-extrabold text-white drop-shadow-[0_2px_10px_rgba(0,0,0,0.9)] ${
+                  longName
+                    ? 'text-[17px] tracking-normal sm:text-[22px] xl:text-[17px] 2xl:text-[18px]'
+                    : 'text-xl tracking-wide sm:text-2xl'
+                }`}
+              >
+                {city.name}
+              </h2>
+              <p className="font-rajdhani mt-0.5 text-[12px] font-semibold tracking-wide text-sky-200 sm:text-[13px]">
+                {city.tagline}
+              </p>
+              <p className="font-rajdhani mt-1 max-w-[34ch] text-[11px] leading-snug text-slate-300/85">
+                {city.detail}
+              </p>
+              <span className="font-mono-tech pointer-events-none absolute right-4 bottom-4 hidden rounded-md border border-sky-400/50 bg-sky-500/20 px-2 py-1.5 text-[9px] tracking-[0.16em] text-sky-200 uppercase opacity-0 backdrop-blur-sm transition-opacity group-hover:opacity-100 sm:inline-block">
+                Enter
+              </span>
             </div>
           </button>
-        ))}
+          );
+        })}
       </div>
 
       <footer className="font-mono-tech relative z-10 mt-6 flex flex-col items-center gap-1.5 text-center text-[10px] tracking-[0.2em] text-slate-500 uppercase sm:mt-8">
@@ -108,6 +113,17 @@ export const CitySelect: React.FC<Props> = ({ onSelect, quality, onQualityChange
             Based on Toronto by Houssam Haidar
           </a>{' '}
           · Manhattan model: BikeNYC · San Francisco model: RideAroundSF
+          <br className="hidden sm:block" />
+          Washington, D.C. model:{' '}
+          <a
+            href="https://github.com/gregmiller00/open-dc"
+            target="_blank"
+            rel="noreferrer"
+            className="text-sky-400/80 underline decoration-sky-400/30 underline-offset-2 hover:text-sky-300"
+          >
+            Open DC
+          </a>{' '}
+          · map data © OpenStreetMap contributors, DC OCTO (CC BY 4.0)
         </span>
       </footer>
       </div>
